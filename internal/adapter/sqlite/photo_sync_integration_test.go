@@ -163,3 +163,80 @@ func TestPhotoRepository_Integration_UpdatePhotoMetadataAndSplitMovedFile(t *tes
 		t.Fatal("expected SplitMovedFile error on closed DB")
 	}
 }
+
+func TestPhotoRepository_Integration_CreatePhotosBatch(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+
+	ctx := context.Background()
+	db := openTestDB(t, filepath.Join(t.TempDir(), "photos.db"))
+	repo := sqlite.NewPhotoRepository(db.SQL())
+	now := time.Date(2026, 8, 2, 10, 0, 0, 0, time.UTC)
+
+	if err := repo.CreatePhotosBatch(ctx, nil); err != nil {
+		t.Fatalf("CreatePhotosBatch(nil) failed: %v", err)
+	}
+
+	batch := []domain.Photo{
+		{
+			ID: "pb-1", StackKey: "Trip/photo/one", BaseName: "one", FolderPath: "Trip", MediaType: domain.MediaTypePhoto,
+			EmojiTags: []string{"❤️"},
+			Files: []domain.PhotoFile{
+				{ID: "fb-1", ContentHash: "hb-1", RelativePath: "Trip/one.jpg", FileName: "one.jpg", FolderPath: "Trip", Format: domain.FormatJPG, FileSize: 100, ModTime: now},
+			},
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "pb-2", StackKey: "Trip/photo/two", BaseName: "two", FolderPath: "Trip", MediaType: domain.MediaTypePhoto,
+			Files: []domain.PhotoFile{
+				{ID: "fb-2a", ContentHash: "hb-2a", RelativePath: "Trip/two.CR3", FileName: "two.CR3", FolderPath: "Trip", Format: domain.FormatCR3, FileSize: 200, ModTime: now},
+				{ID: "fb-2b", ContentHash: "hb-2b", RelativePath: "Trip/two.jpg", FileName: "two.jpg", FolderPath: "Trip", Format: domain.FormatJPG, FileSize: 50, ModTime: now},
+			},
+			CreatedAt: now, UpdatedAt: now,
+		},
+	}
+	if err := repo.CreatePhotosBatch(ctx, batch); err != nil {
+		t.Fatalf("CreatePhotosBatch failed: %v", err)
+	}
+
+	got1, err := repo.GetByID(ctx, "pb-1")
+	if err != nil || !slices.Equal(got1.EmojiTags, []string{"\u2764"}) || len(got1.Files) != 1 {
+		t.Fatalf("GetByID pb-1 = (%+v, %v)", got1, err)
+	}
+	got2, err := repo.GetByID(ctx, "pb-2")
+	if err != nil || len(got2.Files) != 2 || got2.Files[0].Format != domain.FormatCR3 {
+		t.Fatalf("GetByID pb-2 = (%+v, %v)", got2, err)
+	}
+
+	// Conflicting relative_path in second item rolls back the entire batch atomically.
+	badBatch := []domain.Photo{
+		{
+			ID: "pb-3", StackKey: "Trip/photo/three", BaseName: "three", FolderPath: "Trip", MediaType: domain.MediaTypePhoto,
+			Files: []domain.PhotoFile{
+				{ID: "fb-3", ContentHash: "hb-3", RelativePath: "Trip/three.jpg", FileName: "three.jpg", FolderPath: "Trip", Format: domain.FormatJPG, FileSize: 100, ModTime: now},
+			},
+			CreatedAt: now, UpdatedAt: now,
+		},
+		{
+			ID: "pb-4", StackKey: "Trip/photo/dup", BaseName: "dup", FolderPath: "Trip", MediaType: domain.MediaTypePhoto,
+			Files: []domain.PhotoFile{
+				{ID: "fb-4", ContentHash: "hb-4", RelativePath: "Trip/one.jpg", FileName: "one.jpg", FolderPath: "Trip", Format: domain.FormatJPG, FileSize: 100, ModTime: now},
+			},
+			CreatedAt: now, UpdatedAt: now,
+		},
+	}
+	if err := repo.CreatePhotosBatch(ctx, badBatch); err == nil {
+		t.Fatal("expected CreatePhotosBatch error on UNIQUE(relative_path) conflict")
+	}
+	if _, err := repo.GetByID(ctx, "pb-3"); !errors.Is(err, domain.ErrPhotoNotFound) {
+		t.Fatalf("expected atomic rollback for pb-3, got err=%v", err)
+	}
+
+	if err := db.Close(); err != nil {
+		t.Fatalf("db.Close failed: %v", err)
+	}
+	if err := repo.CreatePhotosBatch(ctx, batch); err == nil {
+		t.Fatal("expected CreatePhotosBatch error on closed DB")
+	}
+}

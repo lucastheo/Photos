@@ -93,8 +93,8 @@ func PreviewFilename(contentHash string) string {
 	return strings.TrimSpace(contentHash) + "_preview.jpg"
 }
 
-// EnsureCache ensures both <contentHash>_thumb.jpg and <contentHash>_preview.jpg exist
-// in cachePath, skipping generation if both files are already cached on disk.
+// EnsureCache ensures the cached 400px thumbnail (and 2560px web preview for
+// RAW/HEIC/HEIF formats) exist in cachePath, skipping generation when already cached.
 func (p *PreviewExtractor) EnsureCache(
 	ctx context.Context,
 	relativePath, contentHash string,
@@ -117,10 +117,11 @@ func (p *PreviewExtractor) EnsureCache(
 	}
 	defer func() { _ = cacheRoot.Close() }()
 
-	if cachePairExists(cacheRoot, thumbName, previewName) {
+	wantPreview := needsPreviewVariant(format)
+	if cacheTargetsExist(cacheRoot, thumbName, previewName, wantPreview) {
 		return nil
 	}
-	return p.generateWithWorkerSlot(ctx, cacheRoot, relativePath, thumbName, previewName, format, orientation)
+	return p.generateWithWorkerSlot(ctx, cacheRoot, relativePath, thumbName, previewName, format, orientation, wantPreview)
 }
 
 func (p *PreviewExtractor) generateWithWorkerSlot(
@@ -129,6 +130,7 @@ func (p *PreviewExtractor) generateWithWorkerSlot(
 	relativePath, thumbName, previewName string,
 	format domain.MediaFormat,
 	orientation int,
+	wantPreview bool,
 ) error {
 	select {
 	case p.sem <- struct{}{}:
@@ -137,7 +139,7 @@ func (p *PreviewExtractor) generateWithWorkerSlot(
 		return ctx.Err()
 	}
 
-	if cachePairExists(cacheRoot, thumbName, previewName) {
+	if cacheTargetsExist(cacheRoot, thumbName, previewName, wantPreview) {
 		return nil
 	}
 
@@ -146,17 +148,26 @@ func (p *PreviewExtractor) generateWithWorkerSlot(
 		return err
 	}
 	oriented := ApplyOrientation(img, format, orientation)
-	return writeMissingCacheVariants(cacheRoot, oriented, thumbName, previewName)
+	return writeMissingCacheVariants(cacheRoot, oriented, thumbName, previewName, wantPreview)
 }
 
-func writeMissingCacheVariants(cacheRoot *os.Root, oriented image.Image, thumbName, previewName string) error {
+func needsPreviewVariant(format domain.MediaFormat) bool {
+	return domain.IsRAWFormat(format) || format == domain.FormatHEIC || format == domain.FormatHEIF
+}
+
+func writeMissingCacheVariants(
+	cacheRoot *os.Root,
+	oriented image.Image,
+	thumbName, previewName string,
+	wantPreview bool,
+) error {
 	if !cacheFileExists(cacheRoot, thumbName) {
 		thumbImg := resizeMaxDim(oriented, thumbMaxDim)
 		if err := writeJPEGAtomic(cacheRoot, thumbName, thumbImg, thumbJPEGQuality); err != nil {
 			return fmt.Errorf("write thumbnail %q: %w", thumbName, err)
 		}
 	}
-	if !cacheFileExists(cacheRoot, previewName) {
+	if wantPreview && !cacheFileExists(cacheRoot, previewName) {
 		previewImg := resizeMaxDim(oriented, previewMaxDim)
 		if err := writeJPEGAtomic(cacheRoot, previewName, previewImg, previewJPEGQuality); err != nil {
 			return fmt.Errorf("write preview %q: %w", previewName, err)
@@ -195,8 +206,11 @@ func openCacheRoot(cachePath string) (*os.Root, error) {
 	return root, nil
 }
 
-func cachePairExists(cacheRoot *os.Root, thumbName, previewName string) bool {
-	return cacheFileExists(cacheRoot, thumbName) && cacheFileExists(cacheRoot, previewName)
+func cacheTargetsExist(cacheRoot *os.Root, thumbName, previewName string, wantPreview bool) bool {
+	if !cacheFileExists(cacheRoot, thumbName) {
+		return false
+	}
+	return !wantPreview || cacheFileExists(cacheRoot, previewName)
 }
 
 func cacheFileExists(cacheRoot *os.Root, name string) bool {
@@ -214,7 +228,7 @@ func writeJPEGAtomic(cacheRoot *os.Root, finalName string, img image.Image, qual
 	if err != nil {
 		return err
 	}
-	if err := writeSyncClose(f, payload); err != nil {
+	if err := writeAndClose(f, payload); err != nil {
 		_ = cacheRoot.Remove(tmpName)
 		return err
 	}
@@ -239,12 +253,8 @@ func nextUniqueNano() int64 {
 	}
 }
 
-func writeSyncClose(f *os.File, payload []byte) error {
+func writeAndClose(f *os.File, payload []byte) error {
 	if _, err := f.Write(payload); err != nil {
-		_ = f.Close()
-		return err
-	}
-	if err := f.Sync(); err != nil {
 		_ = f.Close()
 		return err
 	}

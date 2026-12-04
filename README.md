@@ -184,12 +184,13 @@ Your view counts, view history timestamps, and emoji tags are stored in `DB_PATH
 | `make test-integration` | Run Go SQLite, media pipeline, and HTTP API integration tests (`-race`) |
 | `make test-coverage` | Enforce **> 90.0%** coverage per layer in Go (`internal/...`) and frontend (`web/`) |
 | `make test-e2e` | Run standalone black-box Playwright E2E suite (`e2e/`) against compiled binary |
-| `make test-perf` | Run Go latency/throughput benchmarks |
+| `make test-perf` | Run Go latency/index assertions, Go benchmarks, and Playwright 1,200-photo scale suite |
 | `make check` | Run all gates (`lint-max-file`, `lint`, `test-coverage`, `test-e2e`, `test-perf`) |
 
 Further documentation:
 - [docs/FEATURES.md](docs/FEATURES.md) — Detailed feature & workflow guide
 - [docs/SPECIFICATION.md](docs/SPECIFICATION.md) — System architecture & database schema
+- [docs/BENCHMARKS.md](docs/BENCHMARKS.md) — Automated & 31k-file scale benchmark results and profiling findings
 - [docs/openapi.yaml](docs/openapi.yaml) — OpenAPI 3.1 REST contract
 - [docs/PROJECT_PLAN.md](docs/PROJECT_PLAN.md) — Implementation phases & progress
 - [docs/adr/](docs/adr) — Architecture Decision Records

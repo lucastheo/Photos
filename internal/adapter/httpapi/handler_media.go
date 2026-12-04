@@ -121,11 +121,7 @@ func (h *PhotoHandler) serveCachedJPEG(
 		WriteProblem(w, r, h.logger, domain.ErrFileNotFound)
 		return
 	}
-	if err := h.ensureCacheExists(r.Context(), photo, target, cacheName); err != nil {
-		WriteProblem(w, r, h.logger, err)
-		return
-	}
-	root, f, modTime, err := openRootRegularFile(h.cachePath, cacheName)
+	root, f, modTime, err := h.openCachedJPEGOrGenerate(r.Context(), photo, target, cacheName)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrNotExist) {
 			WriteProblem(w, r, h.logger, domain.ErrFileNotFound)
@@ -142,28 +138,45 @@ func (h *PhotoHandler) serveCachedJPEG(
 	http.ServeContent(w, r, cacheName, modTime, f)
 }
 
-func (h *PhotoHandler) ensureCacheExists(
+func (h *PhotoHandler) openCachedJPEGOrGenerate(
 	ctx context.Context,
 	photo domain.Photo,
 	target domain.PhotoFile,
 	cacheName string,
-) error {
-	if h.previews == nil || strings.TrimSpace(h.cachePath) == "" {
-		return nil
+) (*os.Root, *os.File, time.Time, error) {
+	root, f, modTime, size, err := openRootRegularFile(h.cachePath, cacheName)
+	if err == nil && size > 0 {
+		return root, f, modTime, nil
 	}
-	root, err := os.OpenRoot(h.cachePath)
 	if err == nil {
-		info, statErr := root.Stat(cacheName)
+		_ = f.Close()
 		_ = root.Close()
-		if statErr == nil && info.Mode().IsRegular() && info.Size() > 0 {
-			return nil
-		}
 	}
-	return h.previews.EnsureCache(ctx, target.RelativePath, target.ContentHash, target.Format, photo.EXIF.Orientation)
+	if h.previews == nil || strings.TrimSpace(h.cachePath) == "" {
+		if err != nil {
+			return nil, nil, time.Time{}, err
+		}
+		return nil, nil, time.Time{}, domain.ErrFileNotFound
+	}
+	if genErr := h.previews.EnsureCache(
+		ctx, target.RelativePath, target.ContentHash, target.Format, photo.EXIF.Orientation,
+	); genErr != nil {
+		return nil, nil, time.Time{}, genErr
+	}
+	root, f, modTime, size, err = openRootRegularFile(h.cachePath, cacheName)
+	if err != nil {
+		return nil, nil, time.Time{}, err
+	}
+	if size == 0 {
+		_ = f.Close()
+		_ = root.Close()
+		return nil, nil, time.Time{}, domain.ErrFileNotFound
+	}
+	return root, f, modTime, nil
 }
 
 func (h *PhotoHandler) serveLibraryFile(w http.ResponseWriter, r *http.Request, target domain.PhotoFile, download bool) {
-	root, f, modTime, err := openRootRegularFile(h.libraryPath, target.RelativePath)
+	root, f, modTime, _, err := openRootRegularFile(h.libraryPath, target.RelativePath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrNotExist) {
 			WriteProblem(w, r, h.logger, domain.ErrFileNotFound)
@@ -186,34 +199,34 @@ func (h *PhotoHandler) serveLibraryFile(w http.ResponseWriter, r *http.Request, 
 	http.ServeContent(w, r, target.FileName, modTime, f)
 }
 
-func openRootRegularFile(baseDir, relativePath string) (*os.Root, *os.File, time.Time, error) {
+func openRootRegularFile(baseDir, relativePath string) (*os.Root, *os.File, time.Time, int64, error) {
 	if strings.TrimSpace(baseDir) == "" {
-		return nil, nil, time.Time{}, domain.ErrFileNotFound
+		return nil, nil, time.Time{}, 0, domain.ErrFileNotFound
 	}
 	norm := domain.NormalizeRelativePath(relativePath)
 	local, err := filepath.Localize(norm)
 	if err != nil {
-		return nil, nil, time.Time{}, fmt.Errorf("%w: invalid path %q", domain.ErrFileNotFound, relativePath)
+		return nil, nil, time.Time{}, 0, fmt.Errorf("%w: invalid path %q", domain.ErrFileNotFound, relativePath)
 	}
 	root, err := os.OpenRoot(baseDir)
 	if err != nil {
-		return nil, nil, time.Time{}, fmt.Errorf("open root %q: %w", baseDir, err)
+		return nil, nil, time.Time{}, 0, fmt.Errorf("open root %q: %w", baseDir, err)
 	}
 	f, err := root.Open(local)
 	if err != nil {
 		_ = root.Close()
-		return nil, nil, time.Time{}, err
+		return nil, nil, time.Time{}, 0, err
 	}
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() {
 		_ = f.Close()
 		_ = root.Close()
 		if err != nil {
-			return nil, nil, time.Time{}, err
+			return nil, nil, time.Time{}, 0, err
 		}
-		return nil, nil, time.Time{}, domain.ErrFileNotFound
+		return nil, nil, time.Time{}, 0, domain.ErrFileNotFound
 	}
-	return root, f, info.ModTime(), nil
+	return root, f, info.ModTime(), info.Size(), nil
 }
 
 func needsTranscodedPreview(format domain.MediaFormat) bool {

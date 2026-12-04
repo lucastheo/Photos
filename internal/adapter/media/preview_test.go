@@ -107,7 +107,7 @@ func TestPreviewExtractorPureGoAndCacheSkip(t *testing.T) {
 		t.Fatalf("EnsureCache tall.jpg failed: %v", err)
 	}
 	assertJPEGDims(t, filepath.Join(cache, media.ThumbnailFilename("hashjpg")), 300, 400)
-	assertJPEGDims(t, filepath.Join(cache, media.PreviewFilename("hashjpg")), 600, 800)
+	assertNotExists(t, filepath.Join(cache, media.PreviewFilename("hashjpg")))
 
 	// Remove source and re-run: must hit cache and skip without touching source!
 	if err := os.Remove(filepath.Join(lib, "tall.jpg")); err != nil {
@@ -134,7 +134,7 @@ func TestPreviewExtractorPureGoAndCacheSkip(t *testing.T) {
 		t.Fatalf("EnsureCache clip.mp4 failed: %v", err)
 	}
 	assertJPEGDims(t, filepath.Join(cache, media.ThumbnailFilename("hashmp4")), 400, 225)
-	assertJPEGDims(t, filepath.Join(cache, media.PreviewFilename("hashmp4")), 640, 360)
+	assertNotExists(t, filepath.Join(cache, media.PreviewFilename("hashmp4")))
 
 	// Confirm no leftover .tmp files exist in cache directory.
 	entries, err := os.ReadDir(cache)
@@ -393,6 +393,13 @@ fi`)
 	}
 	if err := pSlowFF.EnsureCache(t.Context(), "embed.heic", "slowffheic", domain.FormatHEIC, 1); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected DeadlineExceeded from ffmpeg on heic, got %v", err)
+	}
+}
+
+func assertNotExists(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected %q not to exist, got err=%v", path, err)
 	}
 }
 

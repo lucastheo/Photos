@@ -129,7 +129,13 @@ func wireDependencies(
 	syncUC := usecase.NewSyncLibraryUseCase(photoRepo, scanner, previewExt).
 		WithMetadataExtractor(exifExt).
 		WithSyncRunStore(syncRepo).
-		WithDatabaseMaintainer(db)
+		WithDatabaseMaintainer(db).
+		WithPrepareWorkers(cfg.PreviewWorkers).
+		WithMediaErrorHandler(func(rel string, mediaErr error) {
+			if logger != nil {
+				logger.WarnContext(ctx, "skipping media decode error during sync", "relative_path", rel, "error", mediaErr)
+			}
+		})
 	if _, err := syncUC.RecoverStaleRuns(ctx); err != nil {
 		return nil, fmt.Errorf("recover stale sync runs: %w", err)
 	}

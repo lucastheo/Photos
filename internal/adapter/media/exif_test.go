@@ -221,7 +221,8 @@ func TestEXIFExtractorMockCLIAndTimeoutFallback(t *testing.T) {
 	binDir := t.TempDir()
 
 	writeTestFile(t, root, "photo.jpg", encodeTestJPEG(t, 30, 20))
-	writeTestFile(t, root, "photo.heic", buildHEICFixture(100, 80, nil, encodeTestJPEG(t, 20, 10)))
+	writeTestFile(t, root, "photo.cr2", encodeTestJPEG(t, 30, 20))
+	writeTestFile(t, root, "photo.heic", []byte("headerless-heic"))
 
 	okScript := writeExecScript(t, binDir, "exiftool-ok", `
 printf '%s\n' '[{
@@ -246,8 +247,14 @@ printf '%s\n' '[{
 	failScript := writeExecScript(t, binDir, "exiftool-fail", "exit 1")
 	slowScript := writeExecScript(t, binDir, "exiftool-slow", "exec sleep 2")
 
+	// Native-first skips spawning exiftool for valid standard JPEG even if exiftool fails.
+	nativeFirstMeta, err := media.NewEXIFExtractor(root).WithExifToolPath(failScript).Extract(t.Context(), "photo.jpg", domain.FormatJPG)
+	if err != nil || nativeFirstMeta.Width != 30 || nativeFirstMeta.Height != 20 {
+		t.Fatalf("native-first jpeg failed: %+v err=%v", nativeFirstMeta, err)
+	}
+
 	extOK := media.NewEXIFExtractor(root).WithExifToolPath(okScript).WithTimeout(5 * time.Second)
-	meta, err := extOK.Extract(t.Context(), "photo.jpg", domain.FormatJPG)
+	meta, err := extOK.Extract(t.Context(), "photo.cr2", domain.FormatCR2)
 	if err != nil {
 		t.Fatalf("mock exiftool failed: %v", err)
 	}
@@ -261,7 +268,7 @@ printf '%s\n' '[{
 		t.Fatalf("expected duration 14.5, got %v", meta.DurationSec)
 	}
 
-	// HEIC via exiftool must NOT swap width/height.
+	// HEIC via exiftool (when native has no dims) must NOT swap width/height.
 	heicMeta, err := extOK.Extract(t.Context(), "photo.heic", domain.FormatHEIC)
 	if err != nil || heicMeta.Width != 4000 || heicMeta.Height != 3000 {
 		t.Fatalf("expected unswapped HEIC 4000x3000, got %+v err=%v", heicMeta, err)
@@ -269,7 +276,7 @@ printf '%s\n' '[{
 
 	// Failing exiftool falls back to native parser.
 	extFail := media.NewEXIFExtractor(root).WithExifToolPath(failScript)
-	fallbackMeta, err := extFail.Extract(t.Context(), "photo.jpg", domain.FormatJPG)
+	fallbackMeta, err := extFail.Extract(t.Context(), "photo.cr2", domain.FormatCR2)
 	if err != nil || fallbackMeta.Width != 30 || fallbackMeta.Height != 20 {
 		t.Fatalf("expected pure-Go fallback 30x20, got %+v err=%v", fallbackMeta, err)
 	}
@@ -277,7 +284,7 @@ printf '%s\n' '[{
 	// Timeout returns DeadlineExceeded promptly.
 	extSlow := media.NewEXIFExtractor(root).WithExifToolPath(slowScript).WithTimeout(30 * time.Millisecond)
 	start := time.Now()
-	_, err = extSlow.Extract(t.Context(), "photo.jpg", domain.FormatJPG)
+	_, err = extSlow.Extract(t.Context(), "photo.cr2", domain.FormatCR2)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected context.DeadlineExceeded, got %v", err)
 	}

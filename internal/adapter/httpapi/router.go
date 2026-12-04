@@ -102,7 +102,7 @@ func registerFallbackRoutes(mux *http.ServeMux, staticFS fs.FS) {
 }
 
 const (
-	staticImmutableCacheHeader = "public, max-age=3600, immutable"
+	staticImmutableCacheHeader = "public, max-age=31536000, immutable"
 	staticHTMLCacheHeader      = "no-cache"
 	staticDefaultCacheHeader   = "public, max-age=3600"
 )

@@ -806,3 +806,116 @@ func TestSyncLibraryUseCase_FiveFileIncrementalWorkflow(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncLibraryUseCase_BatchChunksAndMediaErrorHandler(t *testing.T) {
+	now := time.Date(2026, 7, 17, 10, 0, 0, 0, time.UTC)
+
+	t.Run("multi-chunk batched creation deduplicates cache and reports progress", func(t *testing.T) {
+		store := newBatchFakePhotoStore()
+		runs := newFakeSyncRunStore()
+		previews := newFakePreviewExtractor()
+
+		scanned := make([]domain.ScannedFile, 0, 140)
+		hashes := make(map[string]string, 140)
+		for i := range 135 {
+			rel := fmt.Sprintf("Trip/IMG_%04d.jpg", i)
+			scanned = append(scanned, domain.ScannedFile{
+				RelativePath: rel, Format: domain.FormatJPG, FileSize: 100, ModTime: now,
+			})
+			hashes[rel] = fmt.Sprintf("hash-%04d", i)
+		}
+		// Add in-chunk CR3 stack for IMG_0001, cross-chunk duplicate for IMG_0002, and in-chunk duplicate for IMG_0130.
+		scanned = append(scanned,
+			domain.ScannedFile{RelativePath: "Trip/IMG_0001.CR3", Format: domain.FormatCR3, FileSize: 500, ModTime: now},
+			domain.ScannedFile{RelativePath: "Backup/IMG_0002.jpg", Format: domain.FormatJPG, FileSize: 100, ModTime: now},
+			domain.ScannedFile{RelativePath: "Backup/IMG_0130.jpg", Format: domain.FormatJPG, FileSize: 100, ModTime: now},
+		)
+		hashes["Trip/IMG_0001.CR3"] = "hash-cr3-1"
+		hashes["Backup/IMG_0002.jpg"] = "hash-0002"
+		hashes["Backup/IMG_0130.jpg"] = "hash-0130"
+
+		scanner := newFakeMediaScanner(scanned, hashes)
+		extractor := &fakeMetadataExtractor{
+			byPath: map[string]domain.MediaMetadata{
+				"Trip/IMG_0001.CR3": {Width: 6000, Height: 4000, EXIF: domain.EXIFMetadata{Orientation: 6, CameraMake: "Canon"}},
+			},
+		}
+		uc := usecase.NewSyncLibraryUseCase(store, scanner, previews).
+			WithMetadataExtractor(extractor).
+			WithSyncRunStore(runs).
+			WithPrepareWorkers(4).
+			WithClock(testClock(now)).
+			WithIDGenerator(testSeqIDs())
+
+		rep, err := uc.Sync(context.Background())
+		if err != nil {
+			t.Fatalf("Sync failed: %v", err)
+		}
+		if rep.AddedCount != 135 || rep.StackedCount != 1 || rep.DuplicateCount != 2 || store.batchCalls != 2 {
+			t.Fatalf("unexpected batch report=%+v batchCalls=%d", rep, store.batchCalls)
+		}
+		// EnsureCache deduplicated Backup/IMG_0130.jpg sharing hash-0130 in chunk 2 (138 files -> 137 EnsureCache calls).
+		if len(previews.ensured) != 137 {
+			t.Fatalf("ensured preview count = %d, want 137", len(previews.ensured))
+		}
+	})
+
+	t.Run("media error handler skips corrupt files while aborting on context cancel", func(t *testing.T) {
+		store := newBatchFakePhotoStore()
+		scanned := []domain.ScannedFile{
+			{RelativePath: "Trip/good.jpg", Format: domain.FormatJPG, FileSize: 100, ModTime: now},
+			{RelativePath: "Trip/bad_meta.jpg", Format: domain.FormatJPG, FileSize: 100, ModTime: now},
+			{RelativePath: "Trip/bad_prev.jpg", Format: domain.FormatJPG, FileSize: 100, ModTime: now},
+		}
+		hashes := map[string]string{
+			"Trip/good.jpg":     "hg",
+			"Trip/bad_meta.jpg": "hm",
+			"Trip/bad_prev.jpg": "hp",
+		}
+		scanner := newFakeMediaScanner(scanned, hashes)
+		extractor := &fakeMetadataExtractor{
+			errBy: map[string]error{"Trip/bad_meta.jpg": errors.New("corrupt exif")},
+		}
+		previews := newFakePreviewExtractor()
+		previews.errBy["Trip/bad_prev.jpg"] = errors.New("corrupt image")
+
+		var logged []string
+		uc := usecase.NewSyncLibraryUseCase(store, scanner, previews).
+			WithMetadataExtractor(extractor).
+			WithMediaErrorHandler(func(rel string, _ error) {
+				logged = append(logged, rel)
+			}).
+			WithPrepareWorkers(1).
+			WithIDGenerator(testSeqIDs())
+
+		rep, err := uc.Sync(context.Background())
+		if err != nil || rep.AddedCount != 3 || len(logged) != 2 {
+			t.Fatalf("expected best-effort sync to continue: rep=%+v logged=%v err=%v", rep, logged, err)
+		}
+
+		// Context cancellation still aborts even when media error handler is set.
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		extractorCancel := &fakeMetadataExtractor{
+			errBy: map[string]error{"Trip/good.jpg": context.Canceled},
+		}
+		ucCancel := usecase.NewSyncLibraryUseCase(newBatchFakePhotoStore(), scanner, nil).
+			WithMetadataExtractor(extractorCancel).
+			WithMediaErrorHandler(func(string, error) {})
+		if _, err := ucCancel.Sync(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled to abort, got %v", err)
+		}
+	})
+
+	t.Run("batch insert error propagates cleanly", func(t *testing.T) {
+		store := newBatchFakePhotoStore()
+		store.batchErr = errors.New("batch boom")
+		scanner := newFakeMediaScanner([]domain.ScannedFile{
+			{RelativePath: "Trip/one.jpg", Format: domain.FormatJPG, FileSize: 100, ModTime: now},
+		}, map[string]string{"Trip/one.jpg": "h1"})
+		uc := usecase.NewSyncLibraryUseCase(store, scanner, nil)
+		if _, err := uc.Sync(context.Background()); err == nil {
+			t.Fatal("expected batch error")
+		}
+	})
+}

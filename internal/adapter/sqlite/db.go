@@ -13,7 +13,7 @@ import (
 	_ "modernc.org/sqlite" // Register pure-Go sqlite database/sql driver.
 )
 
-const dsnParams = "_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)"
+const dsnParams = "_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)&_pragma=busy_timeout(10000)&_pragma=temp_store(MEMORY)&_pragma=cache_size(-32000)"
 
 var uriPathEscaper = strings.NewReplacer(
 	"%", "%25",
