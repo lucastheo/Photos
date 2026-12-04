@@ -574,13 +574,42 @@ func (s *fakeMediaScanner) HashFiles(_ context.Context, files []domain.ScannedFi
 	return out, nil
 }
 
+type batchFakePhotoStore struct {
+	*fakePhotoStore
+	batchCalls int
+	batchErr   error
+}
+
+func newBatchFakePhotoStore() *batchFakePhotoStore {
+	return &batchFakePhotoStore{fakePhotoStore: newFakePhotoStore()}
+}
+
+func (s *batchFakePhotoStore) CreatePhotosBatch(ctx context.Context, photos []domain.Photo) error {
+	s.mu.Lock()
+	s.batchCalls++
+	err := s.batchErr
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, p := range photos {
+		if err := s.CreatePhoto(ctx, p); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 type fakeMetadataExtractor struct {
+	mu     sync.Mutex
 	byPath map[string]domain.MediaMetadata
 	errBy  map[string]error
 	calls  int
 }
 
 func (e *fakeMetadataExtractor) Extract(_ context.Context, relativePath string, _ domain.MediaFormat) (domain.MediaMetadata, error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	e.calls++
 	if err := e.errBy[relativePath]; err != nil {
 		return domain.MediaMetadata{}, err

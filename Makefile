@@ -32,10 +32,11 @@ test-coverage:
 	./scripts/check-coverage.sh coverage.out
 	npm --prefix web run test:coverage
 
-test-perf:
+test-perf: build
+	go test -v -run='^TestPerf' ./internal/...
 	go test -bench=. -benchmem -run=^$$ ./internal/...
 	@if [ -f e2e/package.json ] && node -e "const p=require('./e2e/package.json'); process.exit(p.scripts && p.scripts['test:perf'] ? 0 : 1)"; then \
-		npm --prefix e2e run test:perf; \
+		E2E_BINARY="$(CURDIR)/bin/phototracker" npm --prefix e2e run test:perf; \
 	else \
 		echo "Skipping E2E perf benchmarks (e2e/ scheduled for Phase 5/6)."; \
 	fi

@@ -173,15 +173,15 @@ flowchart TD
 **Goal:** Verify that the complete application meets latency, memory, and throughput budgets on large personal photo libraries (10,000+ photos/videos) and sign off on all quality gates.
 
 ### Tasks
-- [ ] **6.1 SQLite & Incremental Sync Scale Benchmarks (`internal/adapter/sqlite/*_bench_test.go`, `internal/usecase/*_bench_test.go`, `internal/adapter/media/*_bench_test.go`):**
+- [x] **6.1 SQLite & Incremental Sync Scale Benchmarks (`internal/adapter/sqlite/*_bench_test.go`, `internal/usecase/*_bench_test.go`, `internal/adapter/media/*_bench_test.go`):**
   - Seed a 10,000-photo SQLite database in `t.TempDir()` (with `photo_files`, `photo_views`, and `photo_tags`) and benchmark paginated `SearchPhotos` queries across filter combinations (`min_views`/`max_views`, `emoji_tags` `AND`, `untagged`, `formats`, `folder`, `has_gps`/bounding box, `sort_by=random_seeded`) plus concurrent `TrackView` WAL writes (`p95 < 25ms`).
   - Inspect `EXPLAIN QUERY PLAN` to confirm composite indexes (`idx_photos_status_views`, `idx_photo_tags_emoji`, `idx_photos_gps`) are used.
   - Benchmark `SyncLibraryUseCase` fast-skip incremental scan over 10,000 unchanged files (`< 500ms` metadata diff, 0 bytes re-hashed) and streaming `SHA-256` hashing with bounded `SYNC_WORKERS` / `PREVIEW_WORKERS`.
-- [ ] **6.2 HTTP API & Cached Media Load Benchmarks (`internal/adapter/httpapi/*_bench_test.go`):**
+- [x] **6.2 HTTP API & Cached Media Load Benchmarks (`internal/adapter/httpapi/*_bench_test.go`):**
   - Benchmark `GET /api/v1/photos` JSON serialization and `GET /api/v1/photos/{id}/thumbnail` / `preview` serving (`ETag`, `Cache-Control: immutable`, `206 Partial Content` byte-range streaming) under concurrent HTTP requests.
-- [ ] **6.3 Frontend & E2E Scale Performance (`e2e/` Playwright Performance Spec):**
+- [x] **6.3 Frontend & E2E Scale Performance (`e2e/` Playwright Performance Spec):**
   - Boot the compiled single Go binary against a seeded 1,000+ photo dataset and measure Gallery Grid initial render, filter transitions, smooth scroll (`content-visibility: auto` + `loading="lazy"`), and `<dialog>` Lightbox open/navigation latency (`p95 < 100ms` UI transition).
-- [ ] **6.4 Profiling, Bottleneck Tuning & Final Release Sign-Off:**
+- [x] **6.4 Profiling, Bottleneck Tuning & Final Release Sign-Off:**
   - Profile any failing latency/memory budgets with `pprof` / Playwright traces and tune queries, worker pool bounds, or rendering paths as needed.
   - Wire `make test-perf` into CI and `make check`.
 

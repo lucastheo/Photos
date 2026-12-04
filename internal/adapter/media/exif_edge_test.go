@@ -18,8 +18,8 @@ func TestEXIFExtractorExifToolVariationsAndFallbacks(t *testing.T) {
 	root := t.TempDir()
 	bin := t.TempDir()
 
-	writeTestFile(t, root, "no_dims.jpg", encodeTestJPEG(t, 44, 22))
-	writeTestFile(t, root, "clip.mp4", buildMP4Fixture(0, 1000, 3250, 320, 240))
+	writeTestFile(t, root, "no_dims.cr2", encodeTestJPEG(t, 44, 22))
+	writeTestFile(t, root, "clip.mkv", buildMP4Fixture(0, 1000, 3250, 320, 240))
 	writeTestFile(t, root, "tiny.avif", append(makeISOBox("ftyp", []byte("avif\x00\x00\x00\x00avifmif1")),
 		makeFullBox("meta", 0, 0, makeISOBox("iprp", makeISOBox("ipco", makeFullBox("ispe", 0, 0, func() []byte {
 			var b bytes.Buffer
@@ -44,7 +44,7 @@ printf '%s\n' '[{
 }]'
 `)
 	ext := media.NewEXIFExtractor(root).WithExifToolPath(stringScript)
-	meta, err := ext.Extract(t.Context(), "no_dims.jpg", domain.FormatJPG)
+	meta, err := ext.Extract(t.Context(), "no_dims.cr2", domain.FormatCR2)
 	if err != nil {
 		t.Fatalf("Extract failed: %v", err)
 	}
@@ -63,9 +63,9 @@ printf '%s\n' '[{
 
 	// Numeric ExposureTime >= 1 and < 1 without exact integer denominator + Rotate 180 / 270 CW.
 	rotScript := writeExecScript(t, bin, "exif-rot", `
-printf '%s\n' '[{"Orientation": "Rotate 270 CW", "ExposureTime": 2.5, "Duration": "12.5 s"}]'
+printf '%s\n' '[{"ImageWidth": 320, "ImageHeight": 240, "Orientation": "Rotate 270 CW", "ExposureTime": 2.5, "Duration": "12.5 s"}]'
 `)
-	metaRot, err := media.NewEXIFExtractor(root).WithExifToolPath(rotScript).Extract(t.Context(), "clip.mp4", domain.FormatMP4)
+	metaRot, err := media.NewEXIFExtractor(root).WithExifToolPath(rotScript).Extract(t.Context(), "clip.mkv", domain.FormatMKV)
 	if err != nil || metaRot.EXIF.Orientation != 8 || metaRot.EXIF.ExposureTime != "2.5" || metaRot.Width != 240 || metaRot.Height != 320 {
 		t.Fatalf("unexpected rotScript output: %+v err=%v", metaRot, err)
 	}
@@ -77,7 +77,7 @@ printf '%s\n' '[{"Orientation": "Rotate 270 CW", "ExposureTime": 2.5, "Duration"
 		t.Fatalf("expected AVIF fallback 640x480, got %+v err=%v", metaFallback, err)
 	}
 	badJSON := writeExecScript(t, bin, "exif-bad", `printf 'not-json'`)
-	metaBadJSON, err := media.NewEXIFExtractor(root).WithExifToolPath(badJSON).Extract(t.Context(), "no_dims.jpg", domain.FormatJPG)
+	metaBadJSON, err := media.NewEXIFExtractor(root).WithExifToolPath(badJSON).Extract(t.Context(), "no_dims.cr2", domain.FormatCR2)
 	if err != nil || metaBadJSON.Width != 44 {
 		t.Fatalf("expected invalid json fallback to 44x22, got %+v err=%v", metaBadJSON, err)
 	}
@@ -86,7 +86,7 @@ printf '%s\n' '[{"Orientation": "Rotate 270 CW", "ExposureTime": 2.5, "Duration"
 	miscScript := writeExecScript(t, bin, "exif-misc", `
 printf '%s\n' '[{"Orientation": "Rotate 180", "ExposureTime": 0.3, "FocalLength": "unknown", "Duration": "bad:dur:x", "DateTimeOriginal": "0000:00:00 00:00:00"}]'
 `)
-	metaMisc, err := media.NewEXIFExtractor(root).WithExifToolPath(miscScript).Extract(t.Context(), "no_dims.jpg", domain.FormatJPG)
+	metaMisc, err := media.NewEXIFExtractor(root).WithExifToolPath(miscScript).Extract(t.Context(), "no_dims.cr2", domain.FormatCR2)
 	if err != nil || metaMisc.EXIF.Orientation != 3 || metaMisc.EXIF.ExposureTime != "0.3" || metaMisc.TakenAt != nil {
 		t.Fatalf("unexpected misc script result: %+v err=%v", metaMisc, err)
 	}
@@ -313,8 +313,8 @@ printf '%s\n' '[{
   "GPSLatitude": 999,
   "GPSLongitude": -999
 }]'`)
-	writeTestFile(t, root, "plain.jpg", encodeTestJPEG(t, 20, 10))
-	if meta, err := media.NewEXIFExtractor(root).WithExifToolPath(nullScript).Extract(t.Context(), "plain.jpg", domain.FormatJPG); err != nil || meta.Width != 20 {
+	writeTestFile(t, root, "plain.cr2", encodeTestJPEG(t, 20, 10))
+	if meta, err := media.NewEXIFExtractor(root).WithExifToolPath(nullScript).Extract(t.Context(), "plain.cr2", domain.FormatCR2); err != nil || meta.Width != 20 {
 		t.Fatalf("null json extract failed: %+v err=%v", meta, err)
 	}
 

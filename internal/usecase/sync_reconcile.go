@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"crypto/rand"
-	"errors"
 	"fmt"
 	"path"
 	"slices"
@@ -214,12 +213,7 @@ func (u *SyncLibraryUseCase) reconcileHashed(
 	if err != nil {
 		return err
 	}
-	for _, sf := range remaining {
-		if err := u.applyNewDuplicateOrStack(ctx, sf, now, report); err != nil {
-			return err
-		}
-	}
-	return nil
+	return u.reconcileRemainingChunks(ctx, remaining, now, report)
 }
 
 func (u *SyncLibraryUseCase) applyInPlaceEdit(
@@ -243,7 +237,7 @@ func (u *SyncLibraryUseCase) applyInPlaceEdit(
 	if err != nil {
 		return fmt.Errorf("load photo %q after edit: %w", dbFile.PhotoID, err)
 	}
-	meta, hasMeta, err := u.extractMetadata(ctx, sf)
+	meta, hasMeta, err := u.extractMetadataBestEffort(ctx, sf)
 	if err != nil {
 		return err
 	}
@@ -251,7 +245,7 @@ func (u *SyncLibraryUseCase) applyInPlaceEdit(
 	if hasMeta {
 		orientation = meta.EXIF.Orientation
 	}
-	if err := u.ensurePreviewCache(ctx, sf, orientation); err != nil {
+	if err := u.ensurePreviewCacheBestEffort(ctx, sf, orientation); err != nil {
 		return err
 	}
 	if hasMeta && isPrimaryPhotoFile(parent, dbFile.ID) {
@@ -462,80 +456,6 @@ func buildMovedFileUpdate(cand domain.PhotoFile, photoID string, sf domain.Scann
 	return updated
 }
 
-func (u *SyncLibraryUseCase) applyNewDuplicateOrStack(
-	ctx context.Context,
-	sf domain.ScannedFile,
-	now time.Time,
-	report *domain.SyncReport,
-) error {
-	matches, err := u.photos.FindFilesByContentHash(ctx, sf.ContentHash)
-	if err != nil {
-		return fmt.Errorf("find files by hash %q: %w", sf.ContentHash, err)
-	}
-	for _, m := range matches {
-		if m.Status == domain.FileStatusActive {
-			return u.attachDuplicateFile(ctx, m.PhotoID, sf, now, report)
-		}
-	}
-
-	if sf.MediaType == domain.MediaTypePhoto {
-		stackKey := domain.ComputeStackKey(sf.FolderPath, sf.MediaType, sf.BaseName, sf.Format)
-		existing, err := u.photos.GetByStackKey(ctx, stackKey)
-		if err != nil && !errors.Is(err, domain.ErrPhotoNotFound) {
-			return fmt.Errorf("lookup stack key %q: %w", stackKey, err)
-		}
-		if err == nil && existing.Status == domain.FileStatusActive {
-			return u.attachStackedFile(ctx, existing, sf, now, report)
-		}
-	}
-	return u.createNewPhoto(ctx, sf, now, report)
-}
-
-func (u *SyncLibraryUseCase) attachDuplicateFile(
-	ctx context.Context,
-	photoID string,
-	sf domain.ScannedFile,
-	now time.Time,
-	report *domain.SyncReport,
-) error {
-	file := buildNewPhotoFile(u.newID(), photoID, sf, now)
-	if err := u.photos.AttachFile(ctx, photoID, file); err != nil {
-		return fmt.Errorf("attach duplicate file %q: %w", sf.RelativePath, err)
-	}
-	if err := u.ensurePreviewCache(ctx, sf, 0); err != nil {
-		return err
-	}
-	report.DuplicateCount++
-	return nil
-}
-
-func (u *SyncLibraryUseCase) attachStackedFile(
-	ctx context.Context,
-	parent domain.Photo,
-	sf domain.ScannedFile,
-	now time.Time,
-	report *domain.SyncReport,
-) error {
-	file := buildNewPhotoFile(u.newID(), parent.ID, sf, now)
-	if err := u.photos.AttachFile(ctx, parent.ID, file); err != nil {
-		return fmt.Errorf("attach stacked file %q: %w", sf.RelativePath, err)
-	}
-	meta, hasMeta, err := u.extractMetadata(ctx, sf)
-	if err != nil {
-		return err
-	}
-	if err := u.ensurePreviewCache(ctx, sf, meta.EXIF.Orientation); err != nil {
-		return err
-	}
-	if hasMeta && hasStrictlyHigherPriority(sf.Format, parent.Files) {
-		if err := u.updateParentPhotoMetadata(ctx, parent, meta, sf.ModTime, now); err != nil {
-			return err
-		}
-	}
-	report.StackedCount++
-	return nil
-}
-
 func hasStrictlyHigherPriority(format domain.MediaFormat, existing []domain.PhotoFile) bool {
 	newPrio := domain.FormatPriority(format)
 	for _, f := range existing {
@@ -544,51 +464,6 @@ func hasStrictlyHigherPriority(format domain.MediaFormat, existing []domain.Phot
 		}
 	}
 	return true
-}
-
-func (u *SyncLibraryUseCase) createNewPhoto(
-	ctx context.Context,
-	sf domain.ScannedFile,
-	now time.Time,
-	report *domain.SyncReport,
-) error {
-	meta, _, err := u.extractMetadata(ctx, sf)
-	if err != nil {
-		return err
-	}
-	if err := u.ensurePreviewCache(ctx, sf, meta.EXIF.Orientation); err != nil {
-		return err
-	}
-
-	photoID := u.newID()
-	takenAt := meta.TakenAt
-	if takenAt == nil {
-		t := sf.ModTime
-		takenAt = &t
-	}
-	photo := domain.Photo{
-		ID:          photoID,
-		StackKey:    domain.ComputeStackKey(sf.FolderPath, sf.MediaType, sf.BaseName, sf.Format),
-		BaseName:    sf.BaseName,
-		FolderPath:  sf.FolderPath,
-		MediaType:   sf.MediaType,
-		Formats:     []domain.MediaFormat{sf.Format},
-		Files:       []domain.PhotoFile{buildNewPhotoFile(u.newID(), photoID, sf, now)},
-		Width:       meta.Width,
-		Height:      meta.Height,
-		DurationSec: meta.DurationSec,
-		TakenAt:     takenAt,
-		EXIF:        meta.EXIF,
-		ViewCount:   0,
-		Status:      domain.FileStatusActive,
-		CreatedAt:   now,
-		UpdatedAt:   now,
-	}
-	if err := u.photos.CreatePhoto(ctx, photo); err != nil {
-		return fmt.Errorf("create photo %q: %w", sf.RelativePath, err)
-	}
-	report.AddedCount++
-	return nil
 }
 
 func buildNewPhotoFile(fileID, photoID string, sf domain.ScannedFile, now time.Time) domain.PhotoFile {

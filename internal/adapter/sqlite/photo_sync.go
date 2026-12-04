@@ -12,6 +12,39 @@ import (
 	"github.com/lucastheo/photos/internal/domain"
 )
 
+// CreatePhotosBatch inserts a slice of logical Photos along with their attached
+// PhotoFile rows and normalized emoji tags in a single atomic transaction.
+func (r *PhotoRepository) CreatePhotosBatch(ctx context.Context, photos []domain.Photo) error {
+	if len(photos) == 0 {
+		return nil
+	}
+	tx, err := r.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin create photos batch tx: %w", err)
+	}
+	for _, photo := range photos {
+		if err := insertPreparedPhotoAggregateTx(ctx, tx, preparePhotoForInsert(photo)); err != nil {
+			return errors.Join(err, tx.Rollback())
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit create photos batch tx: %w", err)
+	}
+	return nil
+}
+
+func insertPreparedPhotoAggregateTx(ctx context.Context, tx *sql.Tx, prepared domain.Photo) error {
+	if err := insertPhotoTx(ctx, tx, prepared); err != nil {
+		return err
+	}
+	for _, f := range prepared.Files {
+		if err := insertPhotoFileTx(ctx, tx, prepareFileForPhoto(prepared, f)); err != nil {
+			return err
+		}
+	}
+	return insertPhotoTagsTx(ctx, tx, prepared.ID, prepared.EmojiTags, prepared.CreatedAt)
+}
+
 // UpdatePhotoMetadata updates dimensions, playback duration, capture timestamp,
 // and EXIF metadata for an existing logical Photo record.
 func (r *PhotoRepository) UpdatePhotoMetadata(ctx context.Context, photo domain.Photo) error {

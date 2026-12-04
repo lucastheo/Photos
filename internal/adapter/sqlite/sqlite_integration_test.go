@@ -207,42 +207,43 @@ func TestDB_Integration_MigrationsAndPreMigrationBackup(t *testing.T) {
 			ctx,
 			`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'`,
 		).Scan(&idxCount)
-		if err != nil || idxCount != 10 {
-			t.Fatalf("custom index count = %d (err=%v), want 10", idxCount, err)
+		if err != nil || idxCount != 16 {
+			t.Fatalf("custom index count = %d (err=%v), want 16", idxCount, err)
 		}
 	})
 
-	t.Run("creates v1 backup before synthetic v2 and rolls back broken v3", func(t *testing.T) {
+	t.Run("creates v2 backup before synthetic v3 and rolls back broken v4", func(t *testing.T) {
 		dir := t.TempDir()
 		dbPath := filepath.Join(dir, "photos.db")
 		db := openTestDB(t, dbPath)
 
 		v1 := sqlite.Migration{Version: 1, Name: "001_initial_schema.sql", SQL: "-- already applied"}
-		v2 := sqlite.Migration{Version: 2, Name: "002_add_notes.sql", SQL: `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);`}
-		if err := db.MigrateWith(ctx, []sqlite.Migration{v1, v2}); err != nil {
-			t.Fatalf("MigrateWith v2 failed: %v", err)
+		v2 := sqlite.Migration{Version: 2, Name: "002_performance_indexes.sql", SQL: "-- already applied"}
+		v3 := sqlite.Migration{Version: 3, Name: "003_add_notes.sql", SQL: `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL);`}
+		if err := db.MigrateWith(ctx, []sqlite.Migration{v1, v2, v3}); err != nil {
+			t.Fatalf("MigrateWith v3 failed: %v", err)
 		}
 
-		backups, err := filepath.Glob(dbPath + ".bak.v1_*")
+		backups, err := filepath.Glob(dbPath + ".bak.v2_*")
 		if err != nil || len(backups) != 1 {
-			t.Fatalf("expected 1 v1 pre-migration backup, got %v (err=%v)", backups, err)
+			t.Fatalf("expected 1 v2 pre-migration backup, got %v (err=%v)", backups, err)
 		}
 
-		v3Broken := sqlite.Migration{
-			Version: 3,
-			Name:    "003_broken.sql",
+		v4Broken := sqlite.Migration{
+			Version: 4,
+			Name:    "004_broken.sql",
 			SQL:     `ALTER TABLE notes ADD COLUMN tag TEXT; INVALID SQL HERE;`,
 		}
-		if err := db.MigrateWith(ctx, []sqlite.Migration{v1, v2, v3Broken}); err == nil {
-			t.Fatal("expected error from broken v3 migration")
+		if err := db.MigrateWith(ctx, []sqlite.Migration{v1, v2, v3, v4Broken}); err == nil {
+			t.Fatal("expected error from broken v4 migration")
 		}
 
 		var maxVersion int
 		if err := db.SQL().QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&maxVersion); err != nil {
 			t.Fatalf("query schema_migrations failed: %v", err)
 		}
-		if maxVersion != 2 {
-			t.Fatalf("maxVersion = %d, want 2 after v3 rollback", maxVersion)
+		if maxVersion != 3 {
+			t.Fatalf("maxVersion = %d, want 3 after v4 rollback", maxVersion)
 		}
 	})
 

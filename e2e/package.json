@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "test": "playwright test",
+    "test:perf": "playwright test --config=playwright.perf.config.ts",
     "typecheck": "tsc --noEmit",
     "screenshots": "node scripts/capture-screenshots.mjs"
   },
