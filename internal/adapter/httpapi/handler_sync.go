@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 
@@ -34,14 +35,15 @@ type HealthPinger interface {
 // SyncHandler handles library synchronization, statistics, duplicate reports,
 // and missing-file purge endpoints.
 type SyncHandler struct {
-	syncer   LibrarySyncer
-	reader   LibraryStatsReader
-	baseCtx  context.Context
-	logger   *slog.Logger
-	mu       sync.Mutex
-	active   bool
-	stopping bool
-	wg       sync.WaitGroup
+	syncer       LibrarySyncer
+	reader       LibraryStatsReader
+	libraryRoots []domain.LibraryRoot
+	baseCtx      context.Context
+	logger       *slog.Logger
+	mu           sync.Mutex
+	active       bool
+	stopping     bool
+	wg           sync.WaitGroup
 }
 
 // NewSyncHandler constructs a concrete SyncHandler.
@@ -51,6 +53,12 @@ func NewSyncHandler(syncer LibrarySyncer, reader LibraryStatsReader) *SyncHandle
 		reader:  reader,
 		baseCtx: context.Background(),
 	}
+}
+
+// WithLibraryRoots configures the library roots reported in library statistics.
+func (h *SyncHandler) WithLibraryRoots(roots []domain.LibraryRoot) *SyncHandler {
+	h.libraryRoots = slices.Clone(roots)
+	return h
 }
 
 // WithBaseContext configures the root lifecycle context used for asynchronous sync jobs.
@@ -167,7 +175,11 @@ func (h *SyncHandler) Stats(w http.ResponseWriter, r *http.Request) {
 		WriteProblem(w, r, h.logger, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toLibraryStatsResponse(stats))
+	resp := toLibraryStatsResponse(stats)
+	if len(h.libraryRoots) > 0 {
+		resp.LibraryRoots = buildLibraryRootStats(h.libraryRoots, stats, checkDirStatus)
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // Duplicates handles GET /api/v1/library/duplicates.
@@ -218,18 +230,28 @@ func (h *SyncHandler) PurgeMissing(w http.ResponseWriter, r *http.Request) {
 
 // HealthHandler checks SQLite connectivity and library/cache directory availability.
 type HealthHandler struct {
-	pinger      HealthPinger
-	libraryPath string
-	cachePath   string
+	pinger       HealthPinger
+	libraryRoots []domain.LibraryRoot
+	cachePath    string
 }
 
 // NewHealthHandler constructs a concrete HealthHandler.
 func NewHealthHandler(pinger HealthPinger, libraryPath, cachePath string) *HealthHandler {
-	return &HealthHandler{
-		pinger:      pinger,
-		libraryPath: libraryPath,
-		cachePath:   cachePath,
+	var roots []domain.LibraryRoot
+	if strings.TrimSpace(libraryPath) != "" {
+		roots = []domain.LibraryRoot{{Name: "", Path: libraryPath}}
 	}
+	return &HealthHandler{
+		pinger:       pinger,
+		libraryRoots: roots,
+		cachePath:    cachePath,
+	}
+}
+
+// WithLibraryRoots configures the library roots checked during health probes.
+func (h *HealthHandler) WithLibraryRoots(roots []domain.LibraryRoot) *HealthHandler {
+	h.libraryRoots = slices.Clone(roots)
+	return h
 }
 
 // Check handles GET /api/v1/health.
@@ -238,7 +260,7 @@ func (h *HealthHandler) Check(w http.ResponseWriter, r *http.Request) {
 	if h.pinger == nil || h.pinger.PingContext(r.Context()) != nil {
 		dbStatus = "unavailable"
 	}
-	libStatus := checkDirStatus(h.libraryPath)
+	libStatus, rootHealth := checkLibraryRootsHealth(h.libraryRoots)
 	cacheStatus := checkDirStatus(h.cachePath)
 
 	status := http.StatusOK
@@ -248,11 +270,28 @@ func (h *HealthHandler) Check(w http.ResponseWriter, r *http.Request) {
 		overall = "degraded"
 	}
 	writeJSON(w, status, HealthResponse{
-		Status:   overall,
-		Database: dbStatus,
-		Library:  libStatus,
-		Cache:    cacheStatus,
+		Status:       overall,
+		Database:     dbStatus,
+		Library:      libStatus,
+		LibraryRoots: rootHealth,
+		Cache:        cacheStatus,
 	})
+}
+
+func checkLibraryRootsHealth(roots []domain.LibraryRoot) (string, []LibraryRootHealthDTO) {
+	if len(roots) == 0 {
+		return "unavailable", nil
+	}
+	overall := "ok"
+	items := make([]LibraryRootHealthDTO, 0, len(roots))
+	for _, r := range roots {
+		st := checkDirStatus(r.Path)
+		if st != "ok" {
+			overall = "unavailable"
+		}
+		items = append(items, LibraryRootHealthDTO{Name: r.Name, Status: st})
+	}
+	return overall, items
 }
 
 func checkDirStatus(dirPath string) string {

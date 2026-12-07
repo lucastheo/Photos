@@ -64,8 +64,8 @@ Photo View Tracker is a single-user, self-hosted viewer for personal photo and v
 
 Trigger **↻ Re-import** in the header or **Re-import / Sync Library** in `/library` (`POST /api/v1/library/sync`) whenever files are added, moved, edited, or removed on disk:
 
-1. **Unmounted Drive Protection:** If `LIBRARY_PATH` is unreadable or contains `0` valid media files while the database already holds active records, sync aborts safely without marking your library as missing.
-2. **Step 1 — Directory Walk & Fast Metadata Skip:** Walks `LIBRARY_PATH` (skipping hidden `.*` directories/files, `@eaDir`, and `0`-byte files) with NFC-normalized paths. Files whose `(relative_path, file_size, mod_time_unix_ns)` match an active database record are skipped with zero bytes hashed. Previously `missing` files found again are reactivated.
+1. **Unmounted Drive Protection:** If any configured root in `LIBRARY_PATH` is unreadable or contains `0` valid media files while the database already holds active records for that root, sync aborts safely without marking your library as missing.
+2. **Step 1 — Directory Walk & Fast Metadata Skip:** Walks every configured root in `LIBRARY_PATH` (skipping hidden `.*` directories/files, `@eaDir`, and `0`-byte files) with NFC-normalized virtual root-prefixed paths when multiple roots or explicit `alias=/path` names are configured. Files whose `(relative_path, file_size, mod_time_unix_ns)` match an active database record are skipped with zero bytes hashed. Previously `missing` files found again are reactivated.
 3. **Step 2 — Bounded Parallel `SHA-256` Hashing:** Only new or modified files are hashed in parallel (`SYNC_WORKERS`).
 4. **Step 3 — Transactional Reconciliation:**
    - **In-Place Edit** (same `relative_path`, new `SHA-256`): Updates hash/size/mtime in place and regenerates previews while preserving `photo_id`, `view_count`, and `emoji_tags`.

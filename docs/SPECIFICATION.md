@@ -290,7 +290,7 @@ To ensure renaming folders, editing EXIF in-place, or moving files never resets 
 
 1. **Logical `Photo` (UUID/ULID) vs. Physical `PhotoFile` (`1 -> Many`):**
    - A logical **`Photo`** (`photos` table, identified by a generated UUID/ULID `id`) owns the `view_count`, `photo_views` history, `photo_tags` emojis, and EXIF metadata.
-   - Each physical file on disk is stored in **`photo_files`** (`relative_path` normalized to Unicode NFC and relative to `LIBRARY_PATH`, `content_hash`, `format`, `file_size`, `mod_time_unix_ns`, `status`) referencing `photos.id`.
+   - Each physical file on disk is stored in **`photo_files`** (`relative_path` normalized to Unicode NFC and relative to its configured `LIBRARY_PATH` root—unprefixed for a single unnamed root, or `<root_name>/<inner_path>` when multiple roots or an explicit `alias=/path` root is configured—`content_hash`, `format`, `file_size`, `mod_time_unix_ns`, `status`) referencing `photos.id`.
 2. **Exact Duplicate Handling (`1 Photo -> Multiple File Locations`):**
    - If the exact same file (identical `SHA-256` `content_hash`) exists in multiple folders (e.g., `Backup/2024/IMG_01.JPG` and `Vacation/IMG_01.JPG`), both `photo_files` rows link to the **same logical `Photo`**.
    - Viewing the photo once increments the shared `view_count` for all copies, the scanner never errors on duplicate files, and `/library` provides a **"Duplicate Files"** report listing all `SHA-256` hashes that have `> 1` active file path on disk.

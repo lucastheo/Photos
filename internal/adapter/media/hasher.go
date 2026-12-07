@@ -20,21 +20,27 @@ import (
 
 const hashChunkSize = 64 * 1024
 
-// Hasher computes streaming SHA-256 digests for media files confined to a library root.
+// Hasher computes streaming SHA-256 digests for media files confined to configured library roots.
 type Hasher struct {
-	libraryPath string
-	workers     int
+	roots   []domain.LibraryRoot
+	workers int
 }
 
 // NewHasher creates a Hasher confined to libraryPath with a bounded worker count.
 // Non-positive workers default to runtime.NumCPU().
 func NewHasher(libraryPath string, workers int) *Hasher {
+	return NewHasherWithRoots(normalizeLibraryRoots(libraryPath, nil), workers)
+}
+
+// NewHasherWithRoots creates a Hasher across all configured library roots.
+// Non-positive workers default to runtime.NumCPU().
+func NewHasherWithRoots(roots []domain.LibraryRoot, workers int) *Hasher {
 	if workers <= 0 {
 		workers = max(1, runtime.NumCPU())
 	}
 	return &Hasher{
-		libraryPath: libraryPath,
-		workers:     workers,
+		roots:   normalizeLibraryRoots("", roots),
+		workers: workers,
 	}
 }
 
@@ -43,18 +49,18 @@ func (h *Hasher) Workers() int {
 	return h.workers
 }
 
-// HashFile computes the lowercase SHA-256 hex digest of relativePath within the library root.
+// HashFile computes the lowercase SHA-256 hex digest of relativePath within its library root.
 func (h *Hasher) HashFile(ctx context.Context, relativePath string) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	root, err := openLibraryRoot(h.libraryPath)
+	root, f, _, _, err := openRootAndRegular(h.roots, relativePath)
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() { _ = f.Close(); _ = root.Close() }()
 
-	return hashFileInRoot(ctx, root, relativePath)
+	return streamSHA256(ctx, f, relativePath)
 }
 
 // HashFiles computes SHA-256 digests for all files in parallel using a bounded worker pool
@@ -67,11 +73,11 @@ func (h *Hasher) HashFiles(ctx context.Context, files []domain.ScannedFile) ([]d
 		return []domain.ScannedFile{}, nil
 	}
 
-	root, err := openLibraryRoot(h.libraryPath)
+	opened, closeAll, err := openAllLibraryRoots(h.roots)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = root.Close() }()
+	defer closeAll()
 
 	out := slices.Clone(files)
 	g, gctx := errgroup.WithContext(ctx)
@@ -79,18 +85,30 @@ func (h *Hasher) HashFiles(ctx context.Context, files []domain.ScannedFile) ([]d
 
 	for i := range out {
 		g.Go(func() error {
-			sum, hashErr := hashFileInRoot(gctx, root, out[i].RelativePath)
-			if hashErr != nil {
-				return hashErr
-			}
-			out[i].ContentHash = sum
-			return nil
+			return h.hashOneFile(gctx, opened, &out[i])
 		})
 	}
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+func (h *Hasher) hashOneFile(ctx context.Context, opened map[string]*os.Root, sf *domain.ScannedFile) error {
+	libRoot, innerRel, err := resolveInRoots(h.roots, sf.RelativePath)
+	if err != nil {
+		return err
+	}
+	root, ok := opened[libRoot.Name]
+	if !ok || root == nil {
+		return fmt.Errorf("%w: root %q not open", domain.ErrLibraryUnavailable, libRoot.Name)
+	}
+	sum, err := hashFileInRoot(ctx, root, innerRel)
+	if err != nil {
+		return err
+	}
+	sf.ContentHash = sum
+	return nil
 }
 
 func openLibraryRoot(libraryPath string) (*os.Root, error) {

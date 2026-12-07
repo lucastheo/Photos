@@ -197,4 +197,33 @@ describe('PhotoLibraryView', () => {
     expect(el.shadowRoot?.textContent).toContain('No missing files recorded.');
     expect(el.shadowRoot?.textContent).toContain('Library path unreadable');
   });
+
+  it('renders configured library paths table when library_roots are present', async () => {
+    const api = new ApiClient();
+    vi.spyOn(api, 'getLibraryStats').mockResolvedValue({
+      ...baseStats,
+      library_roots: [
+        { name: '', path: './photos', status: 'ok', photo_count: 10 },
+        { name: 'camera', path: '/mnt/cam', status: 'ok', photo_count: 6 },
+        { name: 'usb', path: '/mnt/usb', status: 'unavailable', photo_count: 4 },
+      ],
+    });
+    vi.spyOn(api, 'getSyncStatus').mockResolvedValue(idleReport);
+    vi.spyOn(api, 'listDuplicates').mockResolvedValue([]);
+    vi.spyOn(api, 'listMissing').mockResolvedValue([]);
+
+    const el = document.createElement('photo-library-view') as PhotoLibraryView;
+    el.api = api;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+
+    expect(el.shadowRoot?.querySelectorAll('table')).toHaveLength(1);
+    expect(el.shadowRoot?.querySelectorAll('tbody tr')).toHaveLength(3);
+    expect(el.shadowRoot?.textContent).toContain('Configured Library Paths (3)');
+    expect(el.shadowRoot?.textContent).toContain('Default (root)');
+    expect(el.shadowRoot?.textContent).toContain('/mnt/cam');
+    expect(el.shadowRoot?.textContent).toContain('Available');
+    expect(el.shadowRoot?.textContent).toContain('Unavailable');
+  });
 });

@@ -331,3 +331,32 @@ func TestEXIFExtractorErrorsAndSecurity(t *testing.T) {
 		t.Fatalf("malformed TIFF should safely return default metadata, got %v", err)
 	}
 }
+
+func TestEXIFExtractorWithRoots(t *testing.T) {
+	t.Parallel()
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+
+	writeTestFile(t, dirA, "cam.jpg", encodeTestJPEG(t, 40, 20))
+	writeTestFile(t, dirB, "sub/ph.jpg", encodeTestJPEG(t, 64, 48))
+
+	ext := media.NewEXIFExtractorWithRoots([]domain.LibraryRoot{
+		{Name: "camera", Path: dirA},
+		{Name: "phone", Path: dirB},
+	}).WithExifToolPath("")
+
+	metaA, err := ext.Extract(t.Context(), "camera/cam.jpg", domain.FormatJPG)
+	if err != nil || metaA.Width != 40 || metaA.Height != 20 {
+		t.Fatalf("Extract camera/cam.jpg = (%+v, %v)", metaA, err)
+	}
+	metaB, err := ext.Extract(t.Context(), "phone/sub/ph.jpg", domain.FormatJPG)
+	if err != nil || metaB.Width != 64 || metaB.Height != 48 {
+		t.Fatalf("Extract phone/sub/ph.jpg = (%+v, %v)", metaB, err)
+	}
+	if _, err := ext.Extract(t.Context(), "unknown/cam.jpg", domain.FormatJPG); err == nil {
+		t.Fatal("expected error for unknown root")
+	}
+	if _, err := ext.Extract(t.Context(), "camera/../cam.jpg", domain.FormatJPG); err == nil {
+		t.Fatal("expected error for traversal")
+	}
+}

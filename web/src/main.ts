@@ -12,6 +12,7 @@ import type {
 import {
   DEFAULT_PHOTO_FILTER,
   filterToSearchParams,
+  mergeFolderStatsWithRoots,
   runViewTransition,
   searchParamsToFilter,
 } from './utils/format';
@@ -357,7 +358,7 @@ export class PhotoTrackerApp extends LitElement {
     return html`<photo-gallery-view
       .api=${this.api}
       .filter=${this.galleryFilter}
-      .folders=${this.stats?.by_folder ?? []}
+      .folders=${mergeFolderStatsWithRoots(this.stats)}
       .libraryTotal=${this.stats?.total_photos}
     ></photo-gallery-view>`;
   }

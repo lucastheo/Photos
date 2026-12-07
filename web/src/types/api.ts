@@ -127,6 +127,26 @@ export interface FolderStatDTO {
   count: number;
 }
 
+export interface LibraryRootHealthDTO {
+  name: string;
+  status: string;
+}
+
+export interface HealthResponse {
+  status: string;
+  database: string;
+  library: string;
+  library_roots?: LibraryRootHealthDTO[];
+  cache: string;
+}
+
+export interface LibraryRootStatDTO {
+  name: string;
+  path: string;
+  status: string;
+  photo_count: number;
+}
+
 export interface LibraryStatsResponse {
   total_photos: number;
   unseen_photos: number;
@@ -139,6 +159,7 @@ export interface LibraryStatsResponse {
   missing_files: number;
   by_format: FormatStatDTO[];
   by_folder: FolderStatDTO[];
+  library_roots?: LibraryRootStatDTO[];
 }
 
 export interface PurgeMissingResponse {

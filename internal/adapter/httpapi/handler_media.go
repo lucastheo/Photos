@@ -176,7 +176,12 @@ func (h *PhotoHandler) openCachedJPEGOrGenerate(
 }
 
 func (h *PhotoHandler) serveLibraryFile(w http.ResponseWriter, r *http.Request, target domain.PhotoFile, download bool) {
-	root, f, modTime, _, err := openRootRegularFile(h.libraryPath, target.RelativePath)
+	libRoot, innerRel, ok := domain.ResolveLibraryPath(h.libraryRoots, target.RelativePath)
+	if !ok {
+		WriteProblem(w, r, h.logger, domain.ErrFileNotFound)
+		return
+	}
+	root, f, modTime, _, err := openRootRegularFile(libRoot.Path, innerRel)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) || errors.Is(err, fs.ErrNotExist) {
 			WriteProblem(w, r, h.logger, domain.ErrFileNotFound)

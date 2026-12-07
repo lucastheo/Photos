@@ -614,6 +614,14 @@ components:
       properties:
         folder_path: { type: string }
         count: { type: integer, format: int64 }
+    LibraryRootStatDTO:
+      type: object
+      required: [name, path, status, photo_count]
+      properties:
+        name: { type: string }
+        path: { type: string }
+        status: { type: string }
+        photo_count: { type: integer, format: int64 }
     LibraryStatsResponse:
       type: object
       required: [total_photos, unseen_photos, seen_photos, total_views, total_files, duplicate_groups, duplicate_files, missing_photos, missing_files, by_format, by_folder]
@@ -633,11 +641,20 @@ components:
         by_folder:
           type: array
           items: { $ref: "#/components/schemas/FolderStatDTO" }
+        library_roots:
+          type: array
+          items: { $ref: "#/components/schemas/LibraryRootStatDTO" }
     PurgeMissingResponse:
       type: object
       required: [deleted_count]
       properties:
         deleted_count: { type: integer, format: int64 }
+    LibraryRootHealthDTO:
+      type: object
+      required: [name, status]
+      properties:
+        name: { type: string }
+        status: { type: string }
     HealthResponse:
       type: object
       required: [status, database, library, cache]
@@ -645,4 +662,7 @@ components:
         status: { type: string }
         database: { type: string }
         library: { type: string }
+        library_roots:
+          type: array
+          items: { $ref: "#/components/schemas/LibraryRootHealthDTO" }
         cache: { type: string }

@@ -113,7 +113,7 @@ Configuration is loaded in order of precedence: **process environment variables 
 
 | Variable | Code Default | `.env.example` | Description |
 | :--- | :--- | :--- | :--- |
-| `LIBRARY_PATH` | `./photos` | `./examples/photos` | Root directory of your media library (always accessed 100% read-only). |
+| `LIBRARY_PATH` | `./photos` | `./examples/photos` | One or more read-only media library directories separated by `:` on Linux/macOS (`;` on Windows), with optional `alias=/path` naming (e.g. `camera=/mnt/cam:phone=/mnt/phone`). |
 | `DB_PATH` | `./data/photos.db` | `./data/photos.db` | SQLite database path. Must live outside `LIBRARY_PATH`. |
 | `CACHE_PATH` | `./data/cache` | `./data/cache` | Directory for cached `400px` thumbnails and `2560px` previews (outside `LIBRARY_PATH`). |
 | `HOST` | `""` (all interfaces) | `127.0.0.1` | Bind address (`127.0.0.1` recommended for local-only use; `0.0.0.0` in Docker). |
@@ -129,6 +129,8 @@ Configuration is loaded in order of precedence: **process environment variables 
 | `LOG_LEVEL` | `info` | `info` | Minimum log level (`debug`, `info`, `warn`, or `error`). |
 
 When using Docker Compose ([`docker-compose.yml`](docker-compose.yml)), `HOST_LIBRARY_PATH` (default `./examples/photos`) controls the host photo directory mounted read-only at `/photos:ro`, while `/data` persists in the `phototracker_data` volume (or an optional `HOST_DATA_PATH` bind mount writable by UID `10001`).
+
+For **multiple library locations**, pass path-list separated directories (with optional `alias=/path` virtual folder prefixes) in `LIBRARY_PATH` natively (for example `LIBRARY_PATH="camera=/mnt/camera:phone=/mnt/phone"`), or bind-mount multiple read-only volumes in `docker-compose.yml` (such as `/photos-camera:ro` and `/photos-phone:ro`) and set `LIBRARY_PATH: camera=/photos-camera:phone=/photos-phone`.
 
 ---
 

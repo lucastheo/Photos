@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -73,6 +74,7 @@ type SyncLibraryUseCase struct {
 	extractor      MetadataExtractor
 	runs           SyncRunStore
 	maintainer     DatabaseMaintainer
+	roots          []domain.LibraryRoot
 	prepareWorkers int
 	onMediaError   func(relativePath string, err error)
 	now            func() time.Time
@@ -114,6 +116,13 @@ func (u *SyncLibraryUseCase) WithSyncRunStore(runs SyncRunStore) *SyncLibraryUse
 // post-sync WAL checkpoints and pre-purge database backups.
 func (u *SyncLibraryUseCase) WithDatabaseMaintainer(maintainer DatabaseMaintainer) *SyncLibraryUseCase {
 	u.maintainer = maintainer
+	return u
+}
+
+// WithLibraryRoots configures the library roots used for per-root unmounted-drive
+// availability guards during sync preflight.
+func (u *SyncLibraryUseCase) WithLibraryRoots(roots []domain.LibraryRoot) *SyncLibraryUseCase {
+	u.roots = slices.Clone(roots)
 	return u
 }
 
@@ -230,7 +239,45 @@ func (u *SyncLibraryUseCase) preflight(ctx context.Context) ([]domain.ScannedFil
 			domain.ErrLibraryUnavailable,
 		)
 	}
+	if err := checkPerRootAvailability(u.roots, scanned, existing); err != nil {
+		return nil, nil, err
+	}
 	return scanned, existing, nil
+}
+
+func checkPerRootAvailability(
+	roots []domain.LibraryRoot,
+	scanned []domain.ScannedFile,
+	existing []domain.PhotoFile,
+) error {
+	if len(roots) == 0 {
+		return nil
+	}
+	scannedByRoot := make(map[string]int, len(roots))
+	for _, sf := range scanned {
+		if name := domain.RootNameForPath(roots, sf.RelativePath); name != "" {
+			scannedByRoot[name]++
+		}
+	}
+	activeByRoot := make(map[string]int, len(roots))
+	for _, f := range existing {
+		if f.Status != domain.FileStatusActive {
+			continue
+		}
+		if name := domain.RootNameForPath(roots, f.RelativePath); name != "" {
+			activeByRoot[name]++
+		}
+	}
+	for _, r := range roots {
+		if r.Name != "" && scannedByRoot[r.Name] == 0 && activeByRoot[r.Name] > 0 {
+			return fmt.Errorf(
+				"%w: library root %q discovered 0 files while active records exist",
+				domain.ErrLibraryUnavailable,
+				r.Name,
+			)
+		}
+	}
+	return nil
 }
 
 func (u *SyncLibraryUseCase) failSyncRun(ctx context.Context, report *domain.SyncReport, cause error) error {

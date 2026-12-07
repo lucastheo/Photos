@@ -189,6 +189,28 @@ export class PhotoLibraryView extends LitElement {
       .heading-top-reset {
         margin-block-start: 0;
       }
+
+      .status-pill {
+        display: inline-flex;
+        align-items: center;
+        padding: 0.15rem 0.55rem;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        border: 1px solid var(--border-color, #cbd5e1);
+      }
+
+      .status-pill.ok {
+        color: #15803d;
+        border-color: #86efac;
+        background: color-mix(in srgb, #16a34a 10%, transparent);
+      }
+
+      .status-pill.unavailable {
+        color: var(--danger, #dc2626);
+        border-color: var(--danger, #dc2626);
+        background: color-mix(in srgb, var(--danger, #dc2626) 10%, transparent);
+      }
     `,
   ];
 
@@ -429,11 +451,46 @@ export class PhotoLibraryView extends LitElement {
     `;
   }
 
+  private renderLibraryRootsSection() {
+    const roots = this.stats?.library_roots;
+    if (!roots || roots.length === 0) return null;
+    return html`
+      <section class="card" aria-labelledby="library-roots-heading">
+        <h2 id="library-roots-heading" class="heading-top-reset">Configured Library Paths (${roots.length})</h2>
+        <div tabindex="0" role="region" aria-labelledby="roots-table-caption" class="table-wrapper">
+          <table>
+            <caption id="roots-table-caption">Configured read-only media library roots</caption>
+            <thead>
+              <tr><th>Location</th><th>Path</th><th>Status</th><th>Photos</th></tr>
+            </thead>
+            <tbody>
+              ${roots.map(
+                (r) => html`
+                  <tr>
+                    <th>${r.name || 'Default (root)'}</th>
+                    <td data-label="Path"><code>${r.path}</code></td>
+                    <td data-label="Status">
+                      <span class="status-pill ${r.status === 'ok' ? 'ok' : 'unavailable'}">
+                        ${r.status === 'ok' ? 'Available' : 'Unavailable'}
+                      </span>
+                    </td>
+                    <td data-label="Photos">${r.photo_count}</td>
+                  </tr>
+                `,
+              )}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    `;
+  }
+
   override render() {
     return html`
       ${this.statusMessage ? html`<p class="card" role="status">${this.statusMessage}</p>` : null}
       ${this.errorMessage ? html`<p class="error-banner" role="alert">${this.errorMessage}</p>` : null}
       ${this.renderDashboard()}
+      ${this.renderLibraryRootsSection()}
       ${this.renderSyncCard()}
       ${this.renderDuplicatesSection()}
       ${this.renderMissingSection()}

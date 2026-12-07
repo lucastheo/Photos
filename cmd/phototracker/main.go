@@ -118,15 +118,21 @@ func wireDependencies(
 	db *sqlite.DB,
 	staticFS fs.FS,
 ) (*application, error) {
+	roots, err := cfg.ResolvedLibraryRoots()
+	if err != nil {
+		return nil, fmt.Errorf("resolve library roots: %w", err)
+	}
+
 	photoRepo := sqlite.NewPhotoRepository(db.SQL())
 	viewRepo := sqlite.NewViewRepository(db.SQL())
 	syncRepo := sqlite.NewSyncRepository(db.SQL())
 
-	scanner := media.NewScanner(cfg.LibraryPath, cfg.SyncWorkers)
-	exifExt := media.NewEXIFExtractor(cfg.LibraryPath)
-	previewExt := media.NewPreviewExtractor(cfg.LibraryPath, cfg.CachePath, cfg.PreviewWorkers)
+	scanner := media.NewScannerWithRoots(roots, cfg.SyncWorkers)
+	exifExt := media.NewEXIFExtractorWithRoots(roots)
+	previewExt := media.NewPreviewExtractorWithRoots(roots, cfg.CachePath, cfg.PreviewWorkers)
 
 	syncUC := usecase.NewSyncLibraryUseCase(photoRepo, scanner, previewExt).
+		WithLibraryRoots(roots).
 		WithMetadataExtractor(exifExt).
 		WithSyncRunStore(syncRepo).
 		WithDatabaseMaintainer(db).
@@ -149,13 +155,13 @@ func wireDependencies(
 	viewUC := usecase.NewTrackViewUseCase(viewRepo)
 	tagUC := usecase.NewTagPhotoUseCase(photoRepo)
 
-	syncH := httpapi.NewSyncHandler(syncUC, searchUC).WithBaseContext(syncCtx).WithLogger(logger)
+	syncH := httpapi.NewSyncHandler(syncUC, searchUC).WithBaseContext(syncCtx).WithLibraryRoots(roots).WithLogger(logger)
 	router := httpapi.NewRouter(httpapi.RouterConfig{
 		Auth:          authUC,
 		AuthHandler:   httpapi.NewAuthHandler(authUC, httpapi.NewLoginRateLimiter(5, time.Minute), cfg.CookieSecure).WithLogger(logger),
-		PhotoHandler:  httpapi.NewPhotoHandler(searchUC, viewUC, tagUC, previewExt, cfg.LibraryPath, cfg.CachePath).WithLogger(logger),
+		PhotoHandler:  httpapi.NewPhotoHandler(searchUC, viewUC, tagUC, previewExt, "", cfg.CachePath).WithLibraryRoots(roots).WithLogger(logger),
 		SyncHandler:   syncH,
-		HealthHandler: httpapi.NewHealthHandler(db.SQL(), cfg.LibraryPath, cfg.CachePath),
+		HealthHandler: httpapi.NewHealthHandler(db.SQL(), "", cfg.CachePath).WithLibraryRoots(roots),
 		StaticFS:      staticFS,
 		Logger:        logger,
 	})

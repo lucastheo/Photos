@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/lucastheo/photos/internal/config"
+	"github.com/lucastheo/photos/internal/domain"
 )
 
 func TestDefaultConfigAndListenAddr(t *testing.T) {
@@ -186,6 +187,154 @@ func TestLoadFromFileAndEnv(t *testing.T) {
 		}
 		if cfg.Port <= 0 {
 			t.Fatalf("expected valid port, got %d", cfg.Port)
+		}
+	})
+}
+
+func TestParseLibraryPathsAndResolvedRoots(t *testing.T) {
+	t.Parallel()
+	sep := string(os.PathListSeparator)
+
+	t.Run("single unnamed path keeps empty virtual name", func(t *testing.T) {
+		t.Parallel()
+		roots, err := config.ParseLibraryPaths("./photos")
+		if err != nil {
+			t.Fatalf("ParseLibraryPaths failed: %v", err)
+		}
+		if len(roots) != 1 || roots[0].Name != "" || roots[0].Path != "./photos" {
+			t.Fatalf("unexpected roots: %+v", roots)
+		}
+	})
+
+	t.Run("single named path uses explicit alias", func(t *testing.T) {
+		t.Parallel()
+		roots, err := config.ParseLibraryPaths("camera=/mnt/cam")
+		if err != nil {
+			t.Fatalf("ParseLibraryPaths failed: %v", err)
+		}
+		if len(roots) != 1 || roots[0].Name != "camera" || roots[0].Path != "/mnt/cam" {
+			t.Fatalf("unexpected roots: %+v", roots)
+		}
+	})
+
+	t.Run("multiple unnamed paths disambiguate colliding basenames", func(t *testing.T) {
+		t.Parallel()
+		spec := "/mnt/disk1/photos" + sep + "/mnt/disk2/photos" + sep + "/mnt/disk3/other"
+		roots, err := config.ParseLibraryPaths(spec)
+		if err != nil {
+			t.Fatalf("ParseLibraryPaths failed: %v", err)
+		}
+		if len(roots) != 3 {
+			t.Fatalf("expected 3 roots, got %d", len(roots))
+		}
+		if roots[0].Name != "photos" || roots[1].Name != "photos-2" || roots[2].Name != "other" {
+			t.Fatalf("unexpected root names: %+v", roots)
+		}
+	})
+
+	t.Run("mixed explicit and auto-named paths with spaces and equals in path", func(t *testing.T) {
+		t.Parallel()
+		spec := "cam=/mnt/my camera" + sep + "/mnt/a=b/shots" + sep + "/mnt/a=b/more=pics"
+		roots, err := config.ParseLibraryPaths(spec)
+		if err != nil {
+			t.Fatalf("ParseLibraryPaths failed: %v", err)
+		}
+		if roots[0].Name != "cam" || roots[0].Path != "/mnt/my camera" ||
+			roots[1].Name != "shots" || roots[2].Name != "more=pics" {
+			t.Fatalf("unexpected roots: %+v", roots)
+		}
+	})
+
+	t.Run("invalid specs return errors", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name string
+			spec string
+		}{
+			{name: "empty", spec: "   "},
+			{name: "empty entry in middle", spec: "/mnt/a" + sep + sep + "/mnt/b"},
+			{name: "trailing separator", spec: "/mnt/a" + sep},
+			{name: "empty alias", spec: "=/mnt/a"},
+			{name: "empty path for alias", spec: "cam="},
+			{name: "invalid alias dot", spec: ".hid=/mnt/a"},
+			{name: "duplicate explicit alias", spec: "cam=/mnt/a" + sep + "cam=/mnt/b"},
+			{name: "duplicate directory", spec: "/mnt/a" + sep + "/mnt/a/."},
+			{name: "parent then child overlap", spec: "/mnt/photos" + sep + "/mnt/photos/trip"},
+			{name: "child then parent overlap", spec: "/mnt/photos/trip" + sep + "/mnt/photos"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				if _, err := config.ParseLibraryPaths(tc.spec); err == nil {
+					t.Fatalf("expected error for %q", tc.spec)
+				}
+			})
+		}
+	})
+
+	t.Run("ResolvedLibraryRoots tracks LibraryPath mutation and direct LibraryRoots", func(t *testing.T) {
+		t.Parallel()
+		cfg := config.DefaultConfig()
+		cfg.LibraryPath = "a=/tmp/lib-a" + sep + "b=/tmp/lib-b"
+		roots, err := cfg.ResolvedLibraryRoots()
+		if err != nil {
+			t.Fatalf("ResolvedLibraryRoots failed: %v", err)
+		}
+		if len(roots) != 2 || roots[0].Name != "a" || roots[1].Name != "b" {
+			t.Fatalf("unexpected resolved roots: %+v", roots)
+		}
+
+		direct := config.Config{
+			LibraryRoots: []domain.LibraryRoot{
+				{Name: "Cafe\u0301", Path: "/tmp/cafe"},
+				{Name: "raw", Path: "/tmp/raw"},
+			},
+		}
+		gotDirect, err := direct.ResolvedLibraryRoots()
+		if err != nil {
+			t.Fatalf("ResolvedLibraryRoots direct failed: %v", err)
+		}
+		if gotDirect[0].Name != "Café" || gotDirect[1].Name != "raw" {
+			t.Fatalf("unexpected direct roots: %+v", gotDirect)
+		}
+
+		emptyCfg := config.Config{}
+		if _, err := emptyCfg.ResolvedLibraryRoots(); err == nil {
+			t.Fatal("expected error for empty Config")
+		}
+	})
+
+	t.Run("auto root naming fallback and explicit slot reservation", func(t *testing.T) {
+		t.Parallel()
+		spec := "/mnt/.hidden" + sep + "/mnt/disk1/photos" + sep + "photos-2=/mnt/disk2/custom" + sep + "/mnt/disk3/photos"
+		roots, err := config.ParseLibraryPaths(spec)
+		if err != nil {
+			t.Fatalf("ParseLibraryPaths failed: %v", err)
+		}
+		if roots[0].Name != "library" || roots[1].Name != "photos" || roots[2].Name != "photos-2" || roots[3].Name != "photos-3" {
+			t.Fatalf("unexpected auto/explicit root names: %+v", roots)
+		}
+	})
+
+	t.Run("direct LibraryRoots validation rejects invalid configs", func(t *testing.T) {
+		t.Parallel()
+		singleUnnamed, err := (config.Config{
+			LibraryRoots: []domain.LibraryRoot{{Name: "", Path: "/tmp/single"}},
+		}).ResolvedLibraryRoots()
+		if err != nil || len(singleUnnamed) != 1 || singleUnnamed[0].Name != "" {
+			t.Fatalf("single unnamed direct root = (%+v, %v)", singleUnnamed, err)
+		}
+
+		badCases := [][]domain.LibraryRoot{
+			{{Name: "cam", Path: "  "}},
+			{{Name: ".bad", Path: "/tmp/a"}, {Name: "ok", Path: "/tmp/b"}},
+			{{Name: "dup", Path: "/tmp/a"}, {Name: "dup", Path: "/tmp/b"}},
+			{{Name: "a", Path: "/tmp/shared"}, {Name: "b", Path: "/tmp/shared/sub"}},
+		}
+		for _, roots := range badCases {
+			if _, err := (config.Config{LibraryRoots: roots}).ResolvedLibraryRoots(); err == nil {
+				t.Fatalf("expected error for direct roots %+v", roots)
+			}
 		}
 	})
 }
