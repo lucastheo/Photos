@@ -105,6 +105,21 @@ For live-reloading local development (Go API + Vite dev server on `:5173` proxyi
 make run
 ```
 
+#### Portable Windows + Linux Bundle (Compiled Binaries Only)
+
+Use the native deployment script for your target OS to create a self-contained runtime folder:
+
+```powershell
+# Windows (PowerShell — builds and deploys phototracker.exe + start.bat)
+.\scripts\deploy-windows.ps1 -DeployDir X:\Photos -Build
+```
+
+```bash
+# Linux (Bash — builds and deploys phototracker + start.sh)
+./scripts/deploy-linux.sh ~/Photos --build
+```
+
+
 ---
 
 ## Configuration Reference (`.env` & Environment Variables)
@@ -178,6 +193,11 @@ Your view counts, view history timestamps, and emoji tags are stored in `DB_PATH
 | Make Target | Description |
 | :--- | :--- |
 | `make build` | Build frontend bundle (`web/dist`) and compile single binary (`bin/phototracker`) |
+| `make build-linux` | Cross-compile pure-Go Linux binary (`bin/phototracker-linux-$(ARCH)`) |
+| `make build-windows` | Cross-compile pure-Go Windows binary (`bin/phototracker-windows-$(ARCH).exe`) |
+| `make build-all` | Cross-compile both Linux and Windows binaries |
+| `make deploy-linux` | Build Linux binary and deploy `app/phototracker`, `start.sh`, `data/`, `tools/linux/`, and `.env` to `$(DEPLOY_DIR)` |
+| `make deploy-windows` | Build Windows binary and run `scripts/deploy-windows.ps1` to deploy `app/phototracker.exe`, `start.bat`, `data/`, `tools/windows/`, and `.env` to `$(DEPLOY_DIR)` |
 | `make run` | Run Go API (`:8080`) and Vite HMR frontend (`:5173`) concurrently |
 | `make seed-examples` | Copy sample photos from `examples/photos/` into `./photos/` |
 | `make lint-max-file` | Verify every `.go`, `.ts`, and `.css` file is `<= 1,000` lines |
