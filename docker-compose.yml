@@ -7,10 +7,15 @@ services:
       - "${PORT:-8080}:8080"
     volumes:
       - "${HOST_LIBRARY_PATH:-./examples/photos}:/photos:ro"
+      # Multi-path alternative: mount extra host folders and list them in LIBRARY_PATH below:
+      # - "/path/to/camera:/photos-camera:ro"
+      # - "/path/to/phone:/photos-phone:ro"
       - phototracker_data:/data
       # Optional host bind mount (directory must be writable by container UID 10001):
       # - "${HOST_DATA_PATH:-./data}:/data"
     environment:
+      # Single root or colon-separated roots (with optional alias=/path naming):
+      # LIBRARY_PATH: camera=/photos-camera:phone=/photos-phone
       LIBRARY_PATH: /photos
       DB_PATH: /data/photos.db
       CACHE_PATH: /data/cache

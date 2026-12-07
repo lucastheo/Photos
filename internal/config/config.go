@@ -7,15 +7,22 @@ import (
 	"io"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/lucastheo/photos/internal/domain"
 )
 
 // Config holds the runtime configuration for Photo View Tracker.
 type Config struct {
-	// LibraryPath is the root directory of the read-only photo library.
+	// LibraryPath is the configured read-only photo library path specification
+	// (single directory or path-list separated roots with optional alias=path names).
 	LibraryPath string
+	// LibraryRoots holds the parsed library roots resolved from LibraryPath.
+	LibraryRoots []domain.LibraryRoot
 	// DBPath is the SQLite database file path outside LibraryPath.
 	DBPath string
 	// CachePath is the preview and thumbnail cache directory outside LibraryPath.
@@ -89,10 +96,28 @@ func LoadFromFileAndEnv(dotEnvPath string, lookup func(string) (string, bool)) (
 	if err := applyConfigValues(&cfg, resolve); err != nil {
 		return Config{}, err
 	}
+	roots, err := ParseLibraryPaths(cfg.LibraryPath)
+	if err != nil {
+		return Config{}, err
+	}
+	cfg.LibraryRoots = roots
 	if err := validateConfig(cfg); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
+}
+
+// ResolvedLibraryRoots returns the validated library roots for this Config.
+// When LibraryPath is non-empty it is parsed directly so in-memory mutations to
+// LibraryPath (for example in tests) always take effect.
+func (c Config) ResolvedLibraryRoots() ([]domain.LibraryRoot, error) {
+	if strings.TrimSpace(c.LibraryPath) != "" {
+		return ParseLibraryPaths(c.LibraryPath)
+	}
+	if len(c.LibraryRoots) == 0 {
+		return nil, errors.New("LIBRARY_PATH cannot be empty")
+	}
+	return validateDirectRoots(c.LibraryRoots)
 }
 
 // ListenAddr returns the host:port address string suitable for net/http.Server.
@@ -243,8 +268,8 @@ func parseBoolSetting(dst *bool, key string, resolve func(string) (string, bool)
 }
 
 func validateConfig(cfg Config) error {
-	if strings.TrimSpace(cfg.LibraryPath) == "" {
-		return errors.New("LIBRARY_PATH cannot be empty")
+	if _, err := cfg.ResolvedLibraryRoots(); err != nil {
+		return err
 	}
 	if strings.TrimSpace(cfg.DBPath) == "" {
 		return errors.New("DB_PATH cannot be empty")

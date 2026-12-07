@@ -169,3 +169,51 @@ func TestHasherHashFiles(t *testing.T) {
 		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }
+
+func TestHasherWithRoots(t *testing.T) {
+	t.Parallel()
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+
+	writeTestFile(t, dirA, "a.jpg", []byte("alpha"))
+	writeTestFile(t, dirB, "sub/b.jpg", []byte("beta"))
+
+	roots := []domain.LibraryRoot{
+		{Name: "camera", Path: dirA},
+		{Name: "phone", Path: dirB},
+	}
+	h := media.NewHasherWithRoots(roots, 2)
+
+	sumA := sha256.Sum256([]byte("alpha"))
+	gotA, err := h.HashFile(t.Context(), "camera/a.jpg")
+	if err != nil || gotA != hex.EncodeToString(sumA[:]) {
+		t.Fatalf("HashFile camera/a.jpg = (%q, %v)", gotA, err)
+	}
+
+	gotBatch, err := h.HashFiles(t.Context(), []domain.ScannedFile{
+		{RelativePath: "camera/a.jpg"},
+		{RelativePath: "phone/sub/b.jpg"},
+	})
+	if err != nil || len(gotBatch) != 2 {
+		t.Fatalf("HashFiles failed: (%+v, %v)", gotBatch, err)
+	}
+	sumB := sha256.Sum256([]byte("beta"))
+	if gotBatch[1].ContentHash != hex.EncodeToString(sumB[:]) {
+		t.Fatalf("unexpected second hash: %q", gotBatch[1].ContentHash)
+	}
+
+	if _, err := h.HashFile(t.Context(), "unknown/a.jpg"); err == nil {
+		t.Fatal("expected error for unknown root")
+	}
+	if _, err := h.HashFile(t.Context(), "camera/../a.jpg"); err == nil {
+		t.Fatal("expected error for traversal")
+	}
+
+	missingSecond := media.NewHasherWithRoots([]domain.LibraryRoot{
+		{Name: "camera", Path: dirA},
+		{Name: "missing", Path: filepath.Join(t.TempDir(), "nope")},
+	}, 2)
+	if _, err := missingSecond.HashFiles(t.Context(), []domain.ScannedFile{{RelativePath: "camera/a.jpg"}}); !errors.Is(err, domain.ErrLibraryUnavailable) {
+		t.Fatalf("expected ErrLibraryUnavailable, got %v", err)
+	}
+}

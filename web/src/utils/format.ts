@@ -1,4 +1,6 @@
 import type {
+  FolderStatDTO,
+  LibraryStatsResponse,
   PhotoFilterParams,
   PhotoResponse,
   SortOption,
@@ -314,4 +316,21 @@ export function runViewTransition(
     }
   }
   startTransition.call(document, update);
+}
+
+export function mergeFolderStatsWithRoots(
+  stats: LibraryStatsResponse | null,
+): FolderStatDTO[] {
+  if (!stats) return [];
+  const base = stats.by_folder ?? [];
+  const roots = stats.library_roots ?? [];
+  if (roots.length === 0) return base;
+  const existing = new Set(base.map((f) => f.folder_path));
+  const extra: FolderStatDTO[] = [];
+  for (const r of roots) {
+    if (r.name && r.photo_count > 0 && !existing.has(r.name)) {
+      extra.push({ folder_path: r.name, count: r.photo_count });
+    }
+  }
+  return extra.length > 0 ? [...extra, ...base] : base;
 }

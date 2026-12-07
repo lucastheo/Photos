@@ -21,7 +21,7 @@ import (
 // EXIFExtractor reads dimensions, video duration, capture timestamps, camera
 // exposure settings, orientation, and GPS coordinates from media files.
 type EXIFExtractor struct {
-	libraryPath string
+	roots       []domain.LibraryRoot
 	exiftoolBin string
 	timeout     time.Duration
 }
@@ -29,9 +29,15 @@ type EXIFExtractor struct {
 // NewEXIFExtractor creates an EXIFExtractor confined to libraryPath.
 // If exiftool is available on PATH, it is enabled by default with a 15s timeout.
 func NewEXIFExtractor(libraryPath string) *EXIFExtractor {
+	return NewEXIFExtractorWithRoots(normalizeLibraryRoots(libraryPath, nil))
+}
+
+// NewEXIFExtractorWithRoots creates an EXIFExtractor across all configured library roots.
+// If exiftool is available on PATH, it is enabled by default with a 15s timeout.
+func NewEXIFExtractorWithRoots(roots []domain.LibraryRoot) *EXIFExtractor {
 	bin, _ := exec.LookPath("exiftool")
 	return &EXIFExtractor{
-		libraryPath: libraryPath,
+		roots:       normalizeLibraryRoots("", roots),
 		exiftoolBin: bin,
 		timeout:     defaultToolTimeout,
 	}
@@ -52,7 +58,7 @@ func (e *EXIFExtractor) WithTimeout(d time.Duration) *EXIFExtractor {
 	return e
 }
 
-// Extract extracts normalized MediaMetadata for relativePath within the library root.
+// Extract extracts normalized MediaMetadata for relativePath within its library root.
 func (e *EXIFExtractor) Extract(
 	ctx context.Context,
 	relativePath string,
@@ -65,19 +71,13 @@ func (e *EXIFExtractor) Extract(
 		return domain.MediaMetadata{}, fmt.Errorf("%w: %q", domain.ErrUnsupportedFormat, format)
 	}
 
-	root, err := openLibraryRoot(e.libraryPath)
+	root, f, libRoot, local, err := openRootAndRegular(e.roots, relativePath)
 	if err != nil {
 		return domain.MediaMetadata{}, err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() { _ = f.Close(); _ = root.Close() }()
 
-	f, local, err := openRegularInRoot(root, relativePath)
-	if err != nil {
-		return domain.MediaMetadata{}, err
-	}
-	defer func() { _ = f.Close() }()
-
-	meta, err := e.extractMetadata(ctx, f, resolveSubprocessPath(e.libraryPath, local), format)
+	meta, err := e.extractMetadata(ctx, f, resolveSubprocessPath(libRoot.Path, local), format)
 	if err != nil {
 		return domain.MediaMetadata{}, err
 	}

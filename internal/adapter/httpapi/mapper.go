@@ -385,6 +385,44 @@ func toLibraryStatsResponse(s domain.LibraryStats) LibraryStatsResponse {
 	}
 }
 
+func buildLibraryRootStats(
+	roots []domain.LibraryRoot,
+	stats domain.LibraryStats,
+	checkStatus func(string) string,
+) []LibraryRootStatDTO {
+	if len(roots) == 0 {
+		return nil
+	}
+	out := make([]LibraryRootStatDTO, 0, len(roots))
+	for _, r := range roots {
+		status := "unavailable"
+		if checkStatus != nil {
+			status = checkStatus(r.Path)
+		}
+		out = append(out, LibraryRootStatDTO{
+			Name:       r.Name,
+			Path:       r.Path,
+			Status:     status,
+			PhotoCount: countPhotosInRoot(r.Name, stats),
+		})
+	}
+	return out
+}
+
+func countPhotosInRoot(rootName string, stats domain.LibraryStats) int64 {
+	if rootName == "" {
+		return stats.TotalPhotos
+	}
+	var count int64
+	prefix := rootName + "/"
+	for _, f := range stats.ByFolder {
+		if f.FolderPath == rootName || strings.HasPrefix(f.FolderPath, prefix) {
+			count += f.Count
+		}
+	}
+	return count
+}
+
 func toSessionResponse(s domain.AuthSession) SessionResponse {
 	return SessionResponse{
 		Authenticated: s.Authenticated,

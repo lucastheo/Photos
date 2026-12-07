@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { PhotoFilterParams } from '../types/api';
+import type { LibraryStatsResponse, PhotoFilterParams } from '../types/api';
 import {
   applySortOption,
   applyViewPreset,
@@ -12,6 +12,7 @@ import {
   formatDuration,
   formatFileSize,
   formatStackBadge,
+  mergeFolderStatsWithRoots,
   runViewTransition,
   searchParamsToFilter,
   toggleEmojiTagFilter,
@@ -218,5 +219,49 @@ describe('format and filter utilities', () => {
     expect(update).toHaveBeenCalledTimes(5);
 
     delete (document as unknown as { startViewTransition?: unknown }).startViewTransition;
+  });
+
+  it('merges root-level folder stats from library_roots without duplicating existing entries', () => {
+    expect(mergeFolderStatsWithRoots(null)).toEqual([]);
+
+    const baseStats: LibraryStatsResponse = {
+      total_photos: 5,
+      unseen_photos: 5,
+      seen_photos: 0,
+      total_views: 0,
+      total_files: 5,
+      duplicate_groups: 0,
+      duplicate_files: 0,
+      missing_photos: 0,
+      missing_files: 0,
+      by_format: [],
+      by_folder: [
+        { folder_path: 'camera/2026', count: 3 },
+        { folder_path: 'phone', count: 2 },
+      ],
+    };
+    expect(mergeFolderStatsWithRoots(baseStats)).toEqual(baseStats.by_folder);
+
+    expect(
+      mergeFolderStatsWithRoots({
+        ...baseStats,
+        library_roots: [{ name: 'phone', path: '/mnt/phone', status: 'ok', photo_count: 2 }],
+      }),
+    ).toEqual(baseStats.by_folder);
+
+    expect(
+      mergeFolderStatsWithRoots({
+        ...baseStats,
+        library_roots: [
+          { name: 'camera', path: '/mnt/cam', status: 'ok', photo_count: 3 },
+          { name: 'phone', path: '/mnt/phone', status: 'ok', photo_count: 2 },
+          { name: 'empty', path: '/mnt/empty', status: 'ok', photo_count: 0 },
+        ],
+      }),
+    ).toEqual([
+      { folder_path: 'camera', count: 3 },
+      { folder_path: 'camera/2026', count: 3 },
+      { folder_path: 'phone', count: 2 },
+    ]);
   });
 });

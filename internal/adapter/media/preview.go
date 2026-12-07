@@ -35,7 +35,7 @@ const (
 // PreviewExtractor generates cached 400px thumbnails and 2560px web previews
 // using a memory-bounded worker pool, os.Root confinement, and atomic writes.
 type PreviewExtractor struct {
-	libraryPath    string
+	roots          []domain.LibraryRoot
 	cachePath      string
 	workers        int
 	timeout        time.Duration
@@ -48,6 +48,12 @@ type PreviewExtractor struct {
 // NewPreviewExtractor creates a PreviewExtractor reading from libraryPath and writing
 // cached JPEGs to cachePath. Non-positive workers default to min(4, max(1, NumCPU/2)).
 func NewPreviewExtractor(libraryPath, cachePath string, workers int) *PreviewExtractor {
+	return NewPreviewExtractorWithRoots(normalizeLibraryRoots(libraryPath, nil), cachePath, workers)
+}
+
+// NewPreviewExtractorWithRoots creates a PreviewExtractor reading from configured library
+// roots and writing cached JPEGs to cachePath.
+func NewPreviewExtractorWithRoots(roots []domain.LibraryRoot, cachePath string, workers int) *PreviewExtractor {
 	if workers <= 0 {
 		workers = min(4, max(1, runtime.NumCPU()/2))
 	}
@@ -55,7 +61,7 @@ func NewPreviewExtractor(libraryPath, cachePath string, workers int) *PreviewExt
 	heifBin, _ := exec.LookPath("heif-convert")
 	ffBin, _ := exec.LookPath("ffmpeg")
 	return &PreviewExtractor{
-		libraryPath:    libraryPath,
+		roots:          normalizeLibraryRoots("", roots),
 		cachePath:      cachePath,
 		workers:        workers,
 		timeout:        defaultToolTimeout,
@@ -108,7 +114,7 @@ func (p *PreviewExtractor) EnsureCache(
 	if err != nil {
 		return err
 	}
-	if _, err := localizeLibraryPath(relativePath); err != nil {
+	if _, _, err := resolveInRoots(p.roots, relativePath); err != nil {
 		return err
 	}
 	cacheRoot, err := openCacheRoot(p.cachePath)
@@ -266,19 +272,13 @@ func (p *PreviewExtractor) loadSourceImage(
 	relativePath string,
 	format domain.MediaFormat,
 ) (image.Image, error) {
-	libRoot, err := openLibraryRoot(p.libraryPath)
+	libRoot, f, rootCfg, local, err := openRootAndRegular(p.roots, relativePath)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = libRoot.Close() }()
+	defer func() { _ = f.Close(); _ = libRoot.Close() }()
 
-	f, local, err := openRegularInRoot(libRoot, relativePath)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = f.Close() }()
-
-	fullPath := resolveSubprocessPath(p.libraryPath, local)
+	fullPath := resolveSubprocessPath(rootCfg.Path, local)
 	mediaType, ok := domain.MediaTypeForFormat(format)
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", domain.ErrUnsupportedFormat, format)

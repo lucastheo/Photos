@@ -418,3 +418,32 @@ func assertJPEGDims(t *testing.T, path string, wantW, wantH int) {
 		t.Fatalf("%s: got %dx%d, want %dx%d", filepath.Base(path), cfg.Width, cfg.Height, wantW, wantH)
 	}
 }
+
+func TestPreviewExtractorWithRoots(t *testing.T) {
+	t.Parallel()
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+	cache := t.TempDir()
+
+	writeTestFile(t, dirA, "cam.jpg", encodeTestJPEG(t, 800, 400))
+	writeTestFile(t, dirB, "sub/ph.jpg", encodeTestJPEG(t, 500, 500))
+
+	p := media.NewPreviewExtractorWithRoots([]domain.LibraryRoot{
+		{Name: "camera", Path: dirA},
+		{Name: "phone", Path: dirB},
+	}, cache, 1).WithTools("", "", "")
+
+	if err := p.EnsureCache(t.Context(), "camera/cam.jpg", "hashcam", domain.FormatJPG, 1); err != nil {
+		t.Fatalf("EnsureCache camera/cam.jpg failed: %v", err)
+	}
+	assertJPEGDims(t, filepath.Join(cache, media.ThumbnailFilename("hashcam")), 400, 200)
+
+	if err := p.EnsureCache(t.Context(), "phone/sub/ph.jpg", "hashph", domain.FormatJPG, 1); err != nil {
+		t.Fatalf("EnsureCache phone/sub/ph.jpg failed: %v", err)
+	}
+	assertJPEGDims(t, filepath.Join(cache, media.ThumbnailFilename("hashph")), 400, 400)
+
+	if err := p.EnsureCache(t.Context(), "other/x.jpg", "hashother", domain.FormatJPG, 1); err == nil {
+		t.Fatal("expected error for unknown root")
+	}
+}

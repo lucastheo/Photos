@@ -222,3 +222,117 @@ func writeJPEGFixture(t *testing.T, path string, w, h int) {
 		t.Fatalf("write %s: %v", path, err)
 	}
 }
+
+func TestApp_Integration_MultiPathLibraryEndToEnd(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping integration test in short mode")
+	}
+
+	tmp := t.TempDir()
+	dirA := filepath.Join(tmp, "cam-dir")
+	dirB := filepath.Join(tmp, "phone-dir")
+	cacheDir := filepath.Join(tmp, "cache")
+	dbPath := filepath.Join(tmp, "photos.db")
+
+	writeJPEGFixture(t, filepath.Join(dirA, "2026/IMG_001.jpg"), 320, 240)
+	writeJPEGFixture(t, filepath.Join(dirB, "IMG_002.jpg"), 400, 300)
+	// Exact duplicate of dirA's IMG_001.jpg placed in dirB.
+	dupBytes, err := os.ReadFile(filepath.Join(dirA, "2026/IMG_001.jpg"))
+	if err != nil {
+		t.Fatalf("read fixture: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dirB, "dup_001.jpg"), dupBytes, 0o600); err != nil {
+		t.Fatalf("write dup: %v", err)
+	}
+
+	cfg := config.DefaultConfig()
+	cfg.LibraryPath = "camera=" + dirA + string(os.PathListSeparator) + "phone=" + dirB
+	cfg.DBPath = dbPath
+	cfg.CachePath = cacheDir
+	cfg.AuthDisabled = true
+
+	staticFS, err := web.DistFS()
+	if err != nil {
+		t.Fatalf("web.DistFS failed: %v", err)
+	}
+	app, err := buildApplication(context.Background(), cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), staticFS)
+	if err != nil {
+		t.Fatalf("buildApplication failed: %v", err)
+	}
+	srv := httptest.NewServer(app.router)
+	defer func() {
+		srv.Close()
+		if err := app.shutdown(); err != nil {
+			t.Fatalf("app.shutdown failed: %v", err)
+		}
+	}()
+
+	client := &http.Client{}
+
+	// 1. Health reports both roots ok.
+	resp, err := client.Get(srv.URL + "/api/v1/health")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /health = (%v, %v)", resp, err)
+	}
+	var health httpapi.HealthResponse
+	decodeJSONResp(t, resp, &health)
+	if len(health.LibraryRoots) != 2 || health.LibraryRoots[0].Name != "camera" || health.LibraryRoots[1].Name != "phone" {
+		t.Fatalf("unexpected health library_roots: %+v", health.LibraryRoots)
+	}
+
+	// 2. Sync indexes 2 logical photos + 1 cross-root duplicate.
+	resp, err = client.Post(srv.URL+"/api/v1/library/sync", "application/json", nil)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /sync = (%v, %v)", resp, err)
+	}
+	var syncRep httpapi.SyncReportResponse
+	decodeJSONResp(t, resp, &syncRep)
+	if syncRep.Status != "completed" || syncRep.AddedCount != 2 || syncRep.DuplicateCount != 1 {
+		t.Fatalf("unexpected sync report: %+v", syncRep)
+	}
+
+	// 3. Stats include library_roots with counts.
+	resp, err = client.Get(srv.URL + "/api/v1/library/stats")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /stats = (%v, %v)", resp, err)
+	}
+	var stats httpapi.LibraryStatsResponse
+	decodeJSONResp(t, resp, &stats)
+	if len(stats.LibraryRoots) != 2 || stats.DuplicateGroups != 1 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+
+	// 4. Filter by root folder ?folder=camera and verify thumbnail/original serving across both roots.
+	resp, err = client.Get(srv.URL + "/api/v1/photos?folder=camera")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /photos?folder=camera = (%v, %v)", resp, err)
+	}
+	var camPage httpapi.PaginatedPhotosResponse
+	decodeJSONResp(t, resp, &camPage)
+	if camPage.Total != 1 {
+		t.Fatalf("camera Total = %d, want 1", camPage.Total)
+	}
+
+	resp, err = client.Get(srv.URL + "/api/v1/photos")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /photos = (%v, %v)", resp, err)
+	}
+	var allPage httpapi.PaginatedPhotosResponse
+	decodeJSONResp(t, resp, &allPage)
+	if allPage.Total != 2 {
+		t.Fatalf("all Total = %d, want 2", allPage.Total)
+	}
+	for _, item := range allPage.Items {
+		for _, mediaURL := range []string{item.ThumbnailURL, item.OriginalURL} {
+			mResp, mErr := client.Get(srv.URL + mediaURL)
+			if mErr != nil || mResp.StatusCode != http.StatusOK {
+				t.Fatalf("GET %s = (%v, %v)", mediaURL, mResp, mErr)
+			}
+			body, _ := io.ReadAll(mResp.Body)
+			_ = mResp.Body.Close()
+			if len(body) == 0 {
+				t.Fatalf("empty media response for %s", mediaURL)
+			}
+		}
+	}
+}

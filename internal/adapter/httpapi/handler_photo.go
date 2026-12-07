@@ -5,6 +5,8 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
 
 	"github.com/lucastheo/photos/internal/domain"
 )
@@ -39,13 +41,13 @@ type PreviewGenerator interface {
 // PhotoHandler handles HTTP endpoints for searching photos, tracking views,
 // managing emoji tags, and serving media thumbnails/previews/originals.
 type PhotoHandler struct {
-	searcher    PhotoSearcher
-	tracker     ViewTracker
-	tagger      PhotoTagger
-	previews    PreviewGenerator
-	libraryPath string
-	cachePath   string
-	logger      *slog.Logger
+	searcher     PhotoSearcher
+	tracker      ViewTracker
+	tagger       PhotoTagger
+	previews     PreviewGenerator
+	libraryRoots []domain.LibraryRoot
+	cachePath    string
+	logger       *slog.Logger
 }
 
 // NewPhotoHandler constructs a concrete PhotoHandler.
@@ -56,14 +58,24 @@ func NewPhotoHandler(
 	previews PreviewGenerator,
 	libraryPath, cachePath string,
 ) *PhotoHandler {
-	return &PhotoHandler{
-		searcher:    searcher,
-		tracker:     tracker,
-		tagger:      tagger,
-		previews:    previews,
-		libraryPath: libraryPath,
-		cachePath:   cachePath,
+	var roots []domain.LibraryRoot
+	if strings.TrimSpace(libraryPath) != "" {
+		roots = []domain.LibraryRoot{{Name: "", Path: libraryPath}}
 	}
+	return &PhotoHandler{
+		searcher:     searcher,
+		tracker:      tracker,
+		tagger:       tagger,
+		previews:     previews,
+		libraryRoots: roots,
+		cachePath:    cachePath,
+	}
+}
+
+// WithLibraryRoots configures the library roots used to resolve media originals.
+func (h *PhotoHandler) WithLibraryRoots(roots []domain.LibraryRoot) *PhotoHandler {
+	h.libraryRoots = slices.Clone(roots)
+	return h
 }
 
 // WithLogger attaches a structured logger to PhotoHandler.

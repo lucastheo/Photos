@@ -192,3 +192,43 @@ func TestScannerFileMatchesMetadataAndHashDelegation(t *testing.T) {
 		t.Fatal("expected modtime mismatch to return false")
 	}
 }
+
+func TestScannerWithRoots(t *testing.T) {
+	t.Parallel()
+	dirA := t.TempDir()
+	dirB := t.TempDir()
+
+	writeTestFile(t, dirA, "a.jpg", []byte("cam-a"))
+	writeTestFile(t, dirB, "Trip/b.cr3", []byte("phone-b"))
+
+	roots := []domain.LibraryRoot{
+		{Name: "camera", Path: dirA},
+		{Name: "phone", Path: dirB},
+	}
+	s := media.NewScannerWithRoots(roots, 2)
+	got, err := s.Walk(t.Context())
+	if err != nil {
+		t.Fatalf("Walk failed: %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("expected 2 files, got %d: %+v", len(got), got)
+	}
+	if got[0].RelativePath != "camera/a.jpg" || got[0].FolderPath != "camera" {
+		t.Fatalf("unexpected first file: %+v", got[0])
+	}
+	if got[1].RelativePath != "phone/Trip/b.cr3" || got[1].FolderPath != "phone/Trip" {
+		t.Fatalf("unexpected second file: %+v", got[1])
+	}
+
+	if _, err := media.NewScannerWithRoots(nil, 1).Walk(t.Context()); !errors.Is(err, domain.ErrLibraryUnavailable) {
+		t.Fatalf("expected ErrLibraryUnavailable for nil roots, got %v", err)
+	}
+
+	badRoots := []domain.LibraryRoot{
+		{Name: "camera", Path: dirA},
+		{Name: "missing", Path: filepath.Join(t.TempDir(), "does-not-exist")},
+	}
+	if _, err := media.NewScannerWithRoots(badRoots, 1).Walk(t.Context()); !errors.Is(err, domain.ErrLibraryUnavailable) {
+		t.Fatalf("expected ErrLibraryUnavailable when one root is missing, got %v", err)
+	}
+}

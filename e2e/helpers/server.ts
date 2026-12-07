@@ -9,6 +9,8 @@ import { seedSampleLibrary } from './fixtures';
 export interface StartServerOptions {
   authDisabled?: boolean;
   password?: string;
+  libraryPath?: string;
+  skipSeed?: boolean;
 }
 
 export interface RunningTestServer {
@@ -68,19 +70,22 @@ export async function startTestServer(opts: StartServerOptions = {}): Promise<Ru
   const dbPath = path.join(tempDir, 'photos.db');
   fs.mkdirSync(libraryDir, { recursive: true });
   fs.mkdirSync(cacheDir, { recursive: true });
-  seedSampleLibrary(libraryDir);
+  if (!opts.skipSeed) {
+    seedSampleLibrary(libraryDir);
+  }
 
   const port = await getFreePort();
   const baseUrl = `http://127.0.0.1:${port}`;
   const authDisabled = opts.authDisabled ?? true;
   const password = opts.password ?? 'e2e-secret';
+  const configuredLibraryPath = opts.libraryPath ?? libraryDir;
 
   const output: string[] = [];
   const proc = spawn(binary, [], {
     cwd: tempDir, // Avoid reading repository root .env
     env: {
       ...process.env,
-      LIBRARY_PATH: libraryDir,
+      LIBRARY_PATH: configuredLibraryPath,
       DB_PATH: dbPath,
       CACHE_PATH: cacheDir,
       HOST: '127.0.0.1',

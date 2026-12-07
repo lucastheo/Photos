@@ -288,4 +288,50 @@ describe('PhotoTrackerApp', () => {
     await el.updateComplete;
     expect(el.shadowRoot?.querySelector('[role="alert"]')?.textContent).toBe('Server offline');
   });
+
+  it('includes root-level folder options from library_roots in gallery folder filter', async () => {
+    vi.spyOn(ApiClient.prototype, 'getSession').mockResolvedValue({
+      authenticated: true,
+      auth_disabled: true,
+    });
+    vi.spyOn(ApiClient.prototype, 'getLibraryStats').mockResolvedValue({
+      total_photos: 5,
+      unseen_photos: 5,
+      seen_photos: 0,
+      total_views: 0,
+      total_files: 5,
+      duplicate_groups: 0,
+      duplicate_files: 0,
+      missing_photos: 0,
+      missing_files: 0,
+      by_format: [{ format: 'jpg', count: 5 }],
+      by_folder: [
+        { folder_path: 'camera/2026', count: 3 },
+        { folder_path: 'phone', count: 2 },
+      ],
+      library_roots: [
+        { name: 'camera', path: '/mnt/cam', status: 'ok', photo_count: 3 },
+        { name: 'phone', path: '/mnt/phone', status: 'ok', photo_count: 2 },
+      ],
+    });
+    vi.spyOn(ApiClient.prototype, 'listPhotos').mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 50,
+    });
+    vi.spyOn(ApiClient.prototype, 'listTags').mockResolvedValue([]);
+
+    const el = document.createElement('photo-tracker-app') as PhotoTrackerApp;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+
+    const gallery = el.shadowRoot?.querySelector('photo-gallery-view');
+    await gallery?.updateComplete;
+    const options = Array.from(
+      gallery?.shadowRoot?.querySelectorAll<HTMLOptionElement>('select[aria-label="Folder filter"] option') ?? [],
+    ).map((o) => o.value);
+    expect(options).toEqual(['', 'camera', 'camera/2026', 'phone']);
+  });
 });

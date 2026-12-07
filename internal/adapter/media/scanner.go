@@ -13,18 +13,24 @@ import (
 	"github.com/lucastheo/photos/internal/domain"
 )
 
-// Scanner walks a read-only media library directory using os.Root confinement
-// and delegates parallel SHA-256 content hashing to a bounded Hasher.
+// Scanner walks one or more read-only media library directories using os.Root
+// confinement and delegates parallel SHA-256 content hashing to a bounded Hasher.
 type Scanner struct {
-	libraryPath string
-	hasher      *Hasher
+	roots  []domain.LibraryRoot
+	hasher *Hasher
 }
 
 // NewScanner creates a Scanner confined to libraryPath using workers for hashing.
 func NewScanner(libraryPath string, workers int) *Scanner {
+	return NewScannerWithRoots(normalizeLibraryRoots(libraryPath, nil), workers)
+}
+
+// NewScannerWithRoots creates a Scanner across all configured library roots.
+func NewScannerWithRoots(roots []domain.LibraryRoot, workers int) *Scanner {
+	cloned := normalizeLibraryRoots("", roots)
 	return &Scanner{
-		libraryPath: libraryPath,
-		hasher:      NewHasher(libraryPath, workers),
+		roots:  cloned,
+		hasher: NewHasherWithRoots(cloned, workers),
 	}
 }
 
@@ -40,34 +46,43 @@ func (s *Scanner) FileMatchesMetadata(scanned domain.ScannedFile, existing domai
 	return scanned.ModTime.UTC().UnixNano() == existing.ModTime.UTC().UnixNano()
 }
 
-// Walk traverses the library directory and returns supported non-empty regular media files
-// sorted deterministically by NFC-normalized RelativePath ascending.
+// Walk traverses all configured library directories and returns supported non-empty
+// regular media files sorted deterministically by NFC-normalized RelativePath ascending.
 func (s *Scanner) Walk(ctx context.Context) ([]domain.ScannedFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	root, err := openLibraryRoot(s.libraryPath)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-
-	if err := ensureReadableDirRoot(root); err != nil {
-		return nil, err
+	if len(s.roots) == 0 {
+		return nil, fmt.Errorf("%w: empty library path", domain.ErrLibraryUnavailable)
 	}
 
 	files := make([]domain.ScannedFile, 0, 64)
-	walkErr := fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, entryErr error) error {
-		return s.collectWalkEntry(ctx, rel, d, entryErr, &files)
-	})
-	if walkErr != nil {
-		return nil, walkErr
+	for _, libRoot := range s.roots {
+		if err := s.walkSingleRoot(ctx, libRoot, &files); err != nil {
+			return nil, err
+		}
 	}
 
 	slices.SortFunc(files, func(a, b domain.ScannedFile) int {
 		return cmp.Compare(a.RelativePath, b.RelativePath)
 	})
 	return files, nil
+}
+
+func (s *Scanner) walkSingleRoot(ctx context.Context, libRoot domain.LibraryRoot, out *[]domain.ScannedFile) error {
+	root, err := openLibraryRoot(libRoot.Path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+
+	if err := ensureReadableDirRoot(root); err != nil {
+		return err
+	}
+
+	return fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, entryErr error) error {
+		return s.collectWalkEntry(ctx, libRoot.Name, rel, d, entryErr, out)
+	})
 }
 
 // HashFile delegates single-file SHA-256 hashing to the underlying Hasher.
@@ -93,7 +108,7 @@ func ensureReadableDirRoot(root *os.Root) error {
 
 func (s *Scanner) collectWalkEntry(
 	ctx context.Context,
-	rel string,
+	rootName, rel string,
 	d fs.DirEntry,
 	entryErr error,
 	out *[]domain.ScannedFile,
@@ -110,7 +125,7 @@ func (s *Scanner) collectWalkEntry(
 	if d.IsDir() {
 		return filterDirectory(rel, d.Name())
 	}
-	scanned, ok, err := buildScannedFile(rel, d)
+	scanned, ok, err := buildScannedFile(rootName, rel, d)
 	if err != nil || !ok {
 		return err
 	}
@@ -128,7 +143,7 @@ func filterDirectory(rel, name string) error {
 	return nil
 }
 
-func buildScannedFile(rel string, d fs.DirEntry) (domain.ScannedFile, bool, error) {
+func buildScannedFile(rootName, rel string, d fs.DirEntry) (domain.ScannedFile, bool, error) {
 	if !d.Type().IsRegular() {
 		return domain.ScannedFile{}, false, nil
 	}
@@ -147,16 +162,16 @@ func buildScannedFile(rel string, d fs.DirEntry) (domain.ScannedFile, bool, erro
 	if !info.Mode().IsRegular() || info.Size() <= 0 {
 		return domain.ScannedFile{}, false, nil
 	}
-	return makeScannedFile(rel, name, format, mediaType, info), true, nil
+	return makeScannedFile(rootName, rel, name, format, mediaType, info), true, nil
 }
 
 func makeScannedFile(
-	rel, name string,
+	rootName, rel, name string,
 	format domain.MediaFormat,
 	mediaType domain.MediaType,
 	info fs.FileInfo,
 ) domain.ScannedFile {
-	normRel := domain.NormalizeRelativePath(rel)
+	normRel := domain.JoinRootRelativePath(rootName, rel)
 	normName := domain.NormalizeNFC(name)
 	folder := domain.NormalizeRelativePath(path.Dir(normRel))
 	baseName := strings.TrimSuffix(normName, path.Ext(normName))
