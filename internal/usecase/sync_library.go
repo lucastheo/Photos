@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync/atomic"
 	"time"
 
@@ -66,15 +67,17 @@ type PreviewExtractor interface {
 // SyncLibraryUseCase orchestrates incremental 4-step library synchronization,
 // missing-record purging, sync status retrieval, and stale run recovery.
 type SyncLibraryUseCase struct {
-	photos     SyncPhotoStore
-	scanner    MediaScanner
-	previews   PreviewExtractor
-	extractor  MetadataExtractor
-	runs       SyncRunStore
-	maintainer DatabaseMaintainer
-	now        func() time.Time
-	newID      func() string
-	running    atomic.Bool
+	photos         SyncPhotoStore
+	scanner        MediaScanner
+	previews       PreviewExtractor
+	extractor      MetadataExtractor
+	runs           SyncRunStore
+	maintainer     DatabaseMaintainer
+	prepareWorkers int
+	onMediaError   func(relativePath string, err error)
+	now            func() time.Time
+	newID          func() string
+	running        atomic.Bool
 }
 
 // NewSyncLibraryUseCase constructs a concrete SyncLibraryUseCase configured with
@@ -129,6 +132,30 @@ func (u *SyncLibraryUseCase) WithIDGenerator(idFunc func() string) *SyncLibraryU
 		u.newID = idFunc
 	}
 	return u
+}
+
+// WithPrepareWorkers configures concurrency for parallel metadata extraction
+// and preview cache generation across sync batches.
+func (u *SyncLibraryUseCase) WithPrepareWorkers(workers int) *SyncLibraryUseCase {
+	if workers > 0 {
+		u.prepareWorkers = workers
+	}
+	return u
+}
+
+// WithMediaErrorHandler configures an optional callback invoked when non-fatal
+// media metadata or preview decoding fails for a single file during sync.
+// When unset, media decode errors abort the sync run.
+func (u *SyncLibraryUseCase) WithMediaErrorHandler(handler func(relativePath string, err error)) *SyncLibraryUseCase {
+	u.onMediaError = handler
+	return u
+}
+
+func (u *SyncLibraryUseCase) effectivePrepareWorkers() int {
+	if u.prepareWorkers > 0 {
+		return u.prepareWorkers
+	}
+	return min(4, max(1, runtime.NumCPU()/2))
 }
 
 // Sync executes an incremental 4-step library scan and reconciliation pass,

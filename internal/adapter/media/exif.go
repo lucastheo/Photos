@@ -91,6 +91,16 @@ func (e *EXIFExtractor) extractMetadata(
 	fullPath string,
 	format domain.MediaFormat,
 ) (domain.MediaMetadata, error) {
+	var nativeMeta domain.MediaMetadata
+	var nativeOK bool
+	if preferNativeMetadata(format) {
+		if m, err := extractNativeMetadata(f, format); err == nil {
+			if nativeMetadataComplete(m, format, e.exiftoolBin) {
+				return m, nil
+			}
+			nativeMeta, nativeOK = m, true
+		}
+	}
 	if e.exiftoolBin != "" {
 		meta, err := e.runExifTool(ctx, fullPath)
 		if err == nil {
@@ -101,7 +111,31 @@ func (e *EXIFExtractor) extractMetadata(
 			return domain.MediaMetadata{}, err
 		}
 	}
+	if nativeOK {
+		return nativeMeta, nil
+	}
 	return extractNativeMetadata(f, format)
+}
+
+func preferNativeMetadata(format domain.MediaFormat) bool {
+	switch format {
+	case domain.FormatJPG, domain.FormatPNG, domain.FormatGIF, domain.FormatWebP,
+		domain.FormatCR3, domain.FormatHEIC, domain.FormatHEIF,
+		domain.FormatMP4, domain.FormatMOV, domain.FormatM4V, domain.FormatDNG:
+		return true
+	default:
+		return false
+	}
+}
+
+func nativeMetadataComplete(meta domain.MediaMetadata, format domain.MediaFormat, exiftoolBin string) bool {
+	if meta.Width <= 0 || meta.Height <= 0 {
+		return false
+	}
+	if mt, ok := domain.MediaTypeForFormat(format); ok && mt == domain.MediaTypeVideo {
+		return meta.DurationSec > 0 || exiftoolBin == ""
+	}
+	return true
 }
 
 func (e *EXIFExtractor) runExifTool(ctx context.Context, fullPath string) (domain.MediaMetadata, error) {

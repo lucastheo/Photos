@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/binary"
 	"fmt"
@@ -60,12 +61,8 @@ type ifdEntry struct {
 }
 
 func extractJPEGMetadata(f *os.File) (domain.MediaMetadata, error) {
-	data, err := io.ReadAll(io.LimitReader(f, maxMetadataScanBytes))
-	if err != nil {
-		return domain.MediaMetadata{}, fmt.Errorf("read jpeg: %w", err)
-	}
 	var meta domain.MediaMetadata
-	parseJPEGSegments(data, &meta)
+	streamJPEGSegments(io.LimitReader(f, maxMetadataScanBytes), &meta)
 	if meta.Width == 0 || meta.Height == 0 {
 		if _, seekErr := f.Seek(0, io.SeekStart); seekErr == nil {
 			if cfg, _, cfgErr := image.DecodeConfig(f); cfgErr == nil {
@@ -75,6 +72,62 @@ func extractJPEGMetadata(f *os.File) (domain.MediaMetadata, error) {
 		}
 	}
 	return meta, nil
+}
+
+func streamJPEGSegments(r io.Reader, meta *domain.MediaMetadata) {
+	br := bufio.NewReaderSize(r, 32*1024)
+	var soi [2]byte
+	if _, err := io.ReadFull(br, soi[:]); err != nil || soi[0] != 0xFF || soi[1] != 0xD8 {
+		return
+	}
+	for {
+		marker, ok := readNextJPEGMarker(br)
+		if !ok || marker == 0xD9 || marker == 0xDA {
+			return
+		}
+		if marker == 0x00 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7) {
+			continue
+		}
+		if !consumeJPEGSegment(br, marker, meta) {
+			return
+		}
+	}
+}
+
+func readNextJPEGMarker(br *bufio.Reader) (byte, bool) {
+	b, err := br.ReadByte()
+	if err != nil || b != 0xFF {
+		return 0, false
+	}
+	for b == 0xFF {
+		b, err = br.ReadByte()
+		if err != nil {
+			return 0, false
+		}
+	}
+	return b, true
+}
+
+func consumeJPEGSegment(br *bufio.Reader, marker byte, meta *domain.MediaMetadata) bool {
+	var lenBuf [2]byte
+	if _, err := io.ReadFull(br, lenBuf[:]); err != nil {
+		return false
+	}
+	segLen := int(binary.BigEndian.Uint16(lenBuf[:]))
+	if segLen < 2 {
+		return false
+	}
+	bodyLen := segLen - 2
+	if marker == 0xE1 || isJPEGSOFMarker(marker) {
+		body := make([]byte, bodyLen)
+		if _, err := io.ReadFull(br, body); err != nil {
+			return false
+		}
+		handleJPEGMarker(marker, body, meta)
+		return true
+	}
+	_, err := io.CopyN(io.Discard, br, int64(bodyLen))
+	return err == nil
 }
 
 func parseJPEGSegments(data []byte, meta *domain.MediaMetadata) {
