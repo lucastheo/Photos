@@ -145,6 +145,8 @@ type fakeSyncServices struct {
 	syncReport domain.SyncReport
 	syncErr    error
 	statusErr  error
+	cancelErr  error
+	cancelCnt  int
 	purgeCount int64
 	stats      domain.LibraryStats
 	dups       []domain.DuplicateGroup
@@ -172,6 +174,14 @@ func (f *fakeSyncServices) Status(_ context.Context) (domain.SyncReport, error) 
 		return domain.SyncReport{}, f.statusErr
 	}
 	return f.syncReport, nil
+}
+
+func (f *fakeSyncServices) Cancel() error {
+	f.cancelCnt++
+	if f.cancelErr != nil {
+		return f.cancelErr
+	}
+	return nil
 }
 
 func (f *fakeSyncServices) PurgeMissing(_ context.Context) (int64, error) {
@@ -372,6 +382,18 @@ func TestSyncHandlerAsyncAndPhotoHandlerErrors(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("async sync = %d, want 202", rec.Code)
 	}
+	// Immediate status poll during active async start returns running (race guard against stale previous ID)
+	rec = httptest.NewRecorder()
+	rt.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/library/sync/status", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"running"`) {
+		t.Fatalf("status during async sync = (%d, %s)", rec.Code, rec.Body.String())
+	}
+	// Cancel while active -> 202 Accepted
+	rec = httptest.NewRecorder()
+	rt.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/library/sync/cancel", nil))
+	if rec.Code != http.StatusAccepted || syncSvc.cancelCnt != 1 {
+		t.Fatalf("cancel active sync = (%d, %s, cnt=%d)", rec.Code, rec.Body.String(), syncSvc.cancelCnt)
+	}
 	// Second concurrent trigger -> 409 Conflict
 	rec = httptest.NewRecorder()
 	rt.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/v1/library/sync?async=true", nil))
@@ -450,6 +472,7 @@ func TestHandlersNilDependenciesErrorsAndMediaEdgeCases(t *testing.T) {
 		fn     func(http.ResponseWriter, *http.Request)
 	}{
 		{http.MethodPost, nilSyncH.TriggerSync},
+		{http.MethodPost, nilSyncH.CancelSync},
 		{http.MethodGet, nilSyncH.SyncStatus},
 		{http.MethodDelete, nilSyncH.PurgeMissing},
 		{http.MethodGet, nilSyncH.Stats},
@@ -518,7 +541,7 @@ func TestHandlersNilDependenciesErrorsAndMediaEdgeCases(t *testing.T) {
 
 	// 2. SyncHandler.Wait() + error propagation + HealthHandler invalid dirs
 	boom := errors.New("backend failure")
-	errSyncSvc := &fakeSyncServices{syncErr: boom, statusErr: boom}
+	errSyncSvc := &fakeSyncServices{syncErr: boom, statusErr: boom, cancelErr: domain.ErrSyncNotRunning}
 	syncH := httpapi.NewSyncHandler(errSyncSvc, errSyncSvc)
 	rec := httptest.NewRecorder()
 	syncH.TriggerSync(rec, httptest.NewRequest(http.MethodPost, "/api/v1/library/sync?async=1", nil))
@@ -526,6 +549,12 @@ func TestHandlersNilDependenciesErrorsAndMediaEdgeCases(t *testing.T) {
 		t.Fatalf("async=1 status = %d, want 202", rec.Code)
 	}
 	syncH.Wait()
+
+	rec = httptest.NewRecorder()
+	syncH.CancelSync(rec, httptest.NewRequest(http.MethodPost, "/api/v1/library/sync/cancel", nil))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "SYNC_NOT_RUNNING") {
+		t.Fatalf("cancel when idle = (%d, %s), want 409 SYNC_NOT_RUNNING", rec.Code, rec.Body.String())
+	}
 
 	authSvc := &fakeAuthSvc{authDisabled: true}
 	errPhotoSvc := &fakePhotoServices{err: boom}
@@ -652,6 +681,10 @@ func (s *signalingSyncService) Sync(ctx context.Context) (domain.SyncReport, err
 
 func (s *signalingSyncService) Status(_ context.Context) (domain.SyncReport, error) {
 	return domain.SyncReport{}, domain.ErrSyncNotFound
+}
+
+func (s *signalingSyncService) Cancel() error {
+	return domain.ErrSyncNotRunning
 }
 
 func (s *signalingSyncService) PurgeMissing(_ context.Context) (int64, error) {

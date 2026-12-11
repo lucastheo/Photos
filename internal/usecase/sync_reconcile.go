@@ -185,35 +185,54 @@ func candidateStatusRank(s domain.FileStatus) int {
 	return 1
 }
 
+type inPlaceEditTarget struct {
+	dbFile domain.PhotoFile
+	sf     domain.ScannedFile
+}
+
 func (u *SyncLibraryUseCase) reconcileHashed(
 	ctx context.Context,
 	rawHashed []domain.ScannedFile,
 	diff *syncDiff,
 	now time.Time,
 	report *domain.SyncReport,
+	tracker *syncProgressTracker,
 ) error {
-	hashed := make([]domain.ScannedFile, 0, len(rawHashed))
-	for _, sf := range rawHashed {
-		hashed = append(hashed, normalizeScannedFile(sf))
-	}
+	inPlace, newPaths := partitionHashedFiles(rawHashed, diff.existingByPath)
+	tracker.setPhase(domain.SyncPhaseProcessing, len(inPlace)+len(newPaths), -1)
 
-	var newPaths []domain.ScannedFile
-	for _, sf := range hashed {
-		dbFile, exists := diff.existingByPath[sf.RelativePath]
-		if !exists {
-			newPaths = append(newPaths, sf)
-			continue
-		}
-		if err := u.applyInPlaceEdit(ctx, dbFile, sf, now, report); err != nil {
+	for _, target := range inPlace {
+		if err := u.applyInPlaceEdit(ctx, target.dbFile, target.sf, now, report); err != nil {
 			return err
 		}
+		tracker.recordFileProcessed(target.sf.RelativePath)
+		tracker.updateReport(*report)
 	}
 
 	remaining, err := u.applyMovesAndSplits(ctx, newPaths, diff, now, report)
 	if err != nil {
 		return err
 	}
-	return u.reconcileRemainingChunks(ctx, remaining, now, report)
+	tracker.setFilesTotal(len(inPlace) + len(remaining))
+	tracker.updateReport(*report)
+	return u.reconcileRemainingChunks(ctx, remaining, now, report, tracker)
+}
+
+func partitionHashedFiles(
+	rawHashed []domain.ScannedFile,
+	existingByPath map[string]domain.PhotoFile,
+) ([]inPlaceEditTarget, []domain.ScannedFile) {
+	var inPlace []inPlaceEditTarget
+	var newPaths []domain.ScannedFile
+	for _, raw := range rawHashed {
+		sf := normalizeScannedFile(raw)
+		if dbFile, exists := existingByPath[sf.RelativePath]; exists {
+			inPlace = append(inPlace, inPlaceEditTarget{dbFile: dbFile, sf: sf})
+			continue
+		}
+		newPaths = append(newPaths, sf)
+	}
+	return inPlace, newPaths
 }
 
 func (u *SyncLibraryUseCase) applyInPlaceEdit(

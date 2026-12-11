@@ -1,20 +1,38 @@
 package httpapi
 
+// SyncProgressDTO represents live progress and throughput metrics for an active sync run.
+type SyncProgressDTO struct {
+	Phase           string   `json:"phase"`
+	FilesDiscovered int      `json:"files_discovered"`
+	FilesProcessed  int      `json:"files_processed"`
+	FilesTotal      int      `json:"files_total"`
+	BytesRead       int64    `json:"bytes_read"`
+	BytesTotal      int64    `json:"bytes_total"`
+	FilesPerSec     float64  `json:"files_per_sec"`
+	BytesPerSec     float64  `json:"bytes_per_sec"`
+	ElapsedSec      float64  `json:"elapsed_sec"`
+	ETASec          *float64 `json:"eta_sec,omitempty"`
+	Percent         *float64 `json:"percent,omitempty"`
+	CurrentFile     string   `json:"current_file,omitempty"`
+	Canceling       bool     `json:"canceling,omitempty"`
+}
+
 // SyncReportResponse represents the status and counters of a library sync run.
 type SyncReportResponse struct {
-	ID             string  `json:"id,omitempty"`
-	StartedAt      *string `json:"started_at,omitempty"`
-	FinishedAt     *string `json:"finished_at,omitempty"`
-	Status         string  `json:"status"`
-	ScannedCount   int     `json:"scanned_count"`
-	AddedCount     int     `json:"added_count"`
-	UpdatedCount   int     `json:"updated_count"`
-	MovedCount     int     `json:"moved_count"`
-	StackedCount   int     `json:"stacked_count"`
-	DuplicateCount int     `json:"duplicate_count"`
-	UnchangedCount int     `json:"unchanged_count"`
-	MissingCount   int     `json:"missing_count"`
-	ErrorMessage   string  `json:"error_message,omitempty"`
+	ID             string           `json:"id,omitempty"`
+	StartedAt      *string          `json:"started_at,omitempty"`
+	FinishedAt     *string          `json:"finished_at,omitempty"`
+	Status         string           `json:"status"`
+	ScannedCount   int              `json:"scanned_count"`
+	AddedCount     int              `json:"added_count"`
+	UpdatedCount   int              `json:"updated_count"`
+	MovedCount     int              `json:"moved_count"`
+	StackedCount   int              `json:"stacked_count"`
+	DuplicateCount int              `json:"duplicate_count"`
+	UnchangedCount int              `json:"unchanged_count"`
+	MissingCount   int              `json:"missing_count"`
+	ErrorMessage   string           `json:"error_message,omitempty"`
+	Progress       *SyncProgressDTO `json:"progress,omitempty"`
 }
 
 // DuplicateGroupDTO represents a set of active duplicate files sharing one SHA-256 hash.

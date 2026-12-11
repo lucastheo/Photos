@@ -426,9 +426,23 @@ paths:
           $ref: "#/components/responses/ProblemError"
         "503":
           $ref: "#/components/responses/ProblemError"
+  /api/v1/library/sync/cancel:
+    post:
+      summary: Request cancellation of an active library sync run
+      responses:
+        "202":
+          description: Cancellation accepted
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SyncReportResponse"
+        "401":
+          $ref: "#/components/responses/ProblemError"
+        "409":
+          $ref: "#/components/responses/ProblemError"
   /api/v1/library/sync/status:
     get:
-      summary: Get current or latest sync run status and counters
+      summary: Get current or latest sync run status, counters, and live progress
       responses:
         "200":
           description: Latest sync report or idle status
@@ -575,6 +589,23 @@ components:
         total: { type: integer, format: int64 }
         page: { type: integer }
         page_size: { type: integer }
+    SyncProgressDTO:
+      type: object
+      required: [phase, files_discovered, files_processed, files_total, bytes_read, bytes_total, files_per_sec, bytes_per_sec, elapsed_sec]
+      properties:
+        phase: { type: string, enum: [scanning, diffing, hashing, processing, finalizing] }
+        files_discovered: { type: integer }
+        files_processed: { type: integer }
+        files_total: { type: integer }
+        bytes_read: { type: integer, format: int64 }
+        bytes_total: { type: integer, format: int64 }
+        files_per_sec: { type: number }
+        bytes_per_sec: { type: number }
+        elapsed_sec: { type: number }
+        eta_sec: { type: number }
+        percent: { type: number }
+        current_file: { type: string }
+        canceling: { type: boolean }
     SyncReportResponse:
       type: object
       required: [status, scanned_count, added_count, updated_count, moved_count, stacked_count, duplicate_count, unchanged_count, missing_count]
@@ -582,7 +613,7 @@ components:
         id: { type: string }
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time }
-        status: { type: string }
+        status: { type: string, enum: [idle, running, completed, failed, canceled] }
         scanned_count: { type: integer }
         added_count: { type: integer }
         updated_count: { type: integer }
@@ -592,6 +623,8 @@ components:
         unchanged_count: { type: integer }
         missing_count: { type: integer }
         error_message: { type: string }
+        progress:
+          $ref: "#/components/schemas/SyncProgressDTO"
     DuplicateGroupDTO:
       type: object
       required: [content_hash, photo_id, file_count, files]

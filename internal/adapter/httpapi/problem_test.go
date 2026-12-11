@@ -36,6 +36,8 @@ func TestMapDomainError(t *testing.T) {
 		{name: "invalid credentials", err: domain.ErrInvalidCredentials, wantStatus: http.StatusUnauthorized, wantCode: "INVALID_CREDENTIALS"},
 		{name: "unauthorized", err: domain.ErrUnauthorized, wantStatus: http.StatusUnauthorized, wantCode: "UNAUTHORIZED"},
 		{name: "sync in progress", err: domain.ErrSyncInProgress, wantStatus: http.StatusConflict, wantCode: "SYNC_IN_PROGRESS"},
+		{name: "sync not running", err: domain.ErrSyncNotRunning, wantStatus: http.StatusConflict, wantCode: "SYNC_NOT_RUNNING"},
+		{name: "sync canceled", err: domain.ErrSyncCanceled, wantStatus: http.StatusConflict, wantCode: "SYNC_CANCELED"},
 		{name: "rate limited", err: domain.ErrRateLimited, wantStatus: http.StatusTooManyRequests, wantCode: "RATE_LIMITED"},
 		{name: "library unavailable", err: domain.ErrLibraryUnavailable, wantStatus: http.StatusServiceUnavailable, wantCode: "LIBRARY_UNAVAILABLE"},
 		{name: "wrapped unknown error", err: fmt.Errorf("sql failed at /secret/db.sqlite: %w", errors.New("constraint")), wantStatus: http.StatusInternalServerError, wantCode: "INTERNAL_ERROR"},

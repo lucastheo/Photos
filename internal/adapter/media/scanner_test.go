@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -230,5 +231,54 @@ func TestScannerWithRoots(t *testing.T) {
 	}
 	if _, err := media.NewScannerWithRoots(badRoots, 1).Walk(t.Context()); !errors.Is(err, domain.ErrLibraryUnavailable) {
 		t.Fatalf("expected ErrLibraryUnavailable when one root is missing, got %v", err)
+	}
+}
+
+func TestScannerWalkAndHashFilesWithProgress(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeTestFile(t, root, "a.jpg", []byte("alpha-data"))
+	writeTestFile(t, root, "sub/b.cr3", []byte("beta-data-123"))
+
+	s := media.NewScanner(root, 2)
+	var discovered []string
+	files, err := s.WalkWithProgress(t.Context(), func(rel string) {
+		discovered = append(discovered, rel)
+	})
+	if err != nil {
+		t.Fatalf("WalkWithProgress failed: %v", err)
+	}
+	slices.Sort(discovered)
+	want := []string{"a.jpg", "sub/b.cr3"}
+	if !slices.Equal(discovered, want) {
+		t.Fatalf("discovered = %v, want %v", discovered, want)
+	}
+
+	var totalBytes int64
+	doneCh := make(chan string, len(files))
+	bytesCh := make(chan int64, 16)
+	hashed, err := s.HashFilesWithProgress(t.Context(), files, func(n int64) {
+		bytesCh <- n
+	}, func(rel string) {
+		doneCh <- rel
+	})
+	if err != nil {
+		t.Fatalf("HashFilesWithProgress failed: %v", err)
+	}
+	close(bytesCh)
+	close(doneCh)
+	for n := range bytesCh {
+		totalBytes += n
+	}
+	if totalBytes != int64(len("alpha-data")+len("beta-data-123")) {
+		t.Fatalf("totalBytes = %d, want %d", totalBytes, len("alpha-data")+len("beta-data-123"))
+	}
+	var doneFiles []string
+	for rel := range doneCh {
+		doneFiles = append(doneFiles, rel)
+	}
+	slices.Sort(doneFiles)
+	if !slices.Equal(doneFiles, want) || len(hashed) != 2 {
+		t.Fatalf("doneFiles = %v, hashed len = %d", doneFiles, len(hashed))
 	}
 }

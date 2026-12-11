@@ -10,8 +10,12 @@ import {
   filterToSearchParams,
   formatDateTime,
   formatDuration,
+  formatElapsed,
+  formatETA,
   formatFileSize,
+  formatSpeed,
   formatStackBadge,
+  formatSyncPhase,
   mergeFolderStatsWithRoots,
   runViewTransition,
   searchParamsToFilter,
@@ -155,6 +159,29 @@ describe('format and filter utilities', () => {
     expect(formatFileSize(2048)).toBe('2.0 KB');
     expect(formatFileSize(5 * 1024 * 1024)).toBe('5.0 MB');
     expect(formatFileSize(2 * 1024 * 1024 * 1024)).toBe('2.00 GB');
+
+    expect(formatSpeed(-1)).toBe('0 B/s');
+    expect(formatSpeed(Number.NaN)).toBe('0 B/s');
+    expect(formatSpeed(512.4)).toBe('512 B/s');
+    expect(formatSpeed(2 * 1024 * 1024)).toBe('2.0 MB/s');
+
+    expect(formatElapsed(-5)).toBe('00:00');
+    expect(formatElapsed(72)).toBe('01:12');
+    expect(formatElapsed(3725)).toBe('1:02:05');
+
+    expect(formatETA(null)).toBe('');
+    expect(formatETA(-1)).toBe('');
+    expect(formatETA(0.4)).toBe('< 1s');
+    expect(formatETA(42)).toBe('~42s');
+    expect(formatETA(100)).toBe('~1m 40s');
+    expect(formatETA(4320)).toBe('~1h 12m');
+
+    expect(formatSyncPhase('scanning')).toBe('Step 1/4: Scanning folders');
+    expect(formatSyncPhase('diffing')).toBe('Step 1/4: Checking changes');
+    expect(formatSyncPhase('hashing')).toBe('Step 2/4: Hashing files');
+    expect(formatSyncPhase('processing')).toBe('Step 3/4: Extracting EXIF & thumbnails');
+    expect(formatSyncPhase('finalizing')).toBe('Step 4/4: Finalizing sync');
+    expect(formatSyncPhase('unknown')).toBe('Syncing library');
 
     expect(
       formatStackBadge({ formats: ['cr3', 'jpg'], media_type: 'photo', duration_sec: 0 }),

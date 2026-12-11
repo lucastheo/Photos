@@ -168,6 +168,10 @@ func (h *httpIntegrationHarness) Status(_ context.Context) (domain.SyncReport, e
 	return *h.latestSync, nil
 }
 
+func (h *httpIntegrationHarness) Cancel() error {
+	return domain.ErrSyncNotRunning
+}
+
 func (h *httpIntegrationHarness) PurgeMissing(_ context.Context) (int64, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

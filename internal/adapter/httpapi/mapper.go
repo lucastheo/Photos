@@ -345,6 +345,28 @@ func toSyncReportResponse(r domain.SyncReport) SyncReportResponse {
 		UnchangedCount: r.UnchangedCount,
 		MissingCount:   r.MissingCount,
 		ErrorMessage:   r.ErrorMessage,
+		Progress:       toSyncProgressDTO(r.Progress),
+	}
+}
+
+func toSyncProgressDTO(p *domain.SyncProgress) *SyncProgressDTO {
+	if p == nil {
+		return nil
+	}
+	return &SyncProgressDTO{
+		Phase:           string(p.Phase),
+		FilesDiscovered: p.FilesDiscovered,
+		FilesProcessed:  p.FilesProcessed,
+		FilesTotal:      p.FilesTotal,
+		BytesRead:       p.BytesRead,
+		BytesTotal:      p.BytesTotal,
+		FilesPerSec:     p.FilesPerSec,
+		BytesPerSec:     p.BytesPerSec,
+		ElapsedSec:      p.ElapsedSec,
+		ETASec:          p.ETASec,
+		Percent:         p.Percent,
+		CurrentFile:     p.CurrentFile,
+		Canceling:       p.Canceling,
 	}
 }
 
