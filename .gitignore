@@ -1,5 +1,6 @@
 # Go build and coverage artifacts
 bin/
+dist/
 coverage.out
 
 # Runtime data and SQLite backups
