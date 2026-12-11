@@ -94,6 +94,24 @@ export interface EmojiTagCountDTO {
   count: number;
 }
 
+export type SyncPhase = 'scanning' | 'diffing' | 'hashing' | 'processing' | 'finalizing';
+
+export interface SyncProgressDTO {
+  phase: SyncPhase | string;
+  files_discovered: number;
+  files_processed: number;
+  files_total: number;
+  bytes_read: number;
+  bytes_total: number;
+  files_per_sec: number;
+  bytes_per_sec: number;
+  elapsed_sec: number;
+  eta_sec?: number;
+  percent?: number;
+  current_file?: string;
+  canceling?: boolean;
+}
+
 export interface SyncReportResponse {
   id?: string;
   started_at?: string;
@@ -108,6 +126,7 @@ export interface SyncReportResponse {
   unchanged_count: number;
   missing_count: number;
   error_message?: string;
+  progress?: SyncProgressDTO;
 }
 
 export interface DuplicateGroupDTO {

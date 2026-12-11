@@ -60,12 +60,23 @@ func (h *Hasher) HashFile(ctx context.Context, relativePath string) (string, err
 	}
 	defer func() { _ = f.Close(); _ = root.Close() }()
 
-	return streamSHA256(ctx, f, relativePath)
+	return streamSHA256(ctx, f, relativePath, nil)
 }
 
 // HashFiles computes SHA-256 digests for all files in parallel using a bounded worker pool
 // and returns a cloned slice with ContentHash populated in the original deterministic order.
 func (h *Hasher) HashFiles(ctx context.Context, files []domain.ScannedFile) ([]domain.ScannedFile, error) {
+	return h.HashFilesWithProgress(ctx, files, nil, nil)
+}
+
+// HashFilesWithProgress computes SHA-256 digests for all files in parallel using a bounded
+// worker pool, invoking onBytes for each read chunk and onFileDone as each file completes.
+func (h *Hasher) HashFilesWithProgress(
+	ctx context.Context,
+	files []domain.ScannedFile,
+	onBytes func(int64),
+	onFileDone func(string),
+) ([]domain.ScannedFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -85,7 +96,7 @@ func (h *Hasher) HashFiles(ctx context.Context, files []domain.ScannedFile) ([]d
 
 	for i := range out {
 		g.Go(func() error {
-			return h.hashOneFile(gctx, opened, &out[i])
+			return h.hashOneFile(gctx, opened, &out[i], onBytes, onFileDone)
 		})
 	}
 	if err := g.Wait(); err != nil {
@@ -94,7 +105,13 @@ func (h *Hasher) HashFiles(ctx context.Context, files []domain.ScannedFile) ([]d
 	return out, nil
 }
 
-func (h *Hasher) hashOneFile(ctx context.Context, opened map[string]*os.Root, sf *domain.ScannedFile) error {
+func (h *Hasher) hashOneFile(
+	ctx context.Context,
+	opened map[string]*os.Root,
+	sf *domain.ScannedFile,
+	onBytes func(int64),
+	onFileDone func(string),
+) error {
 	libRoot, innerRel, err := resolveInRoots(h.roots, sf.RelativePath)
 	if err != nil {
 		return err
@@ -103,11 +120,14 @@ func (h *Hasher) hashOneFile(ctx context.Context, opened map[string]*os.Root, sf
 	if !ok || root == nil {
 		return fmt.Errorf("%w: root %q not open", domain.ErrLibraryUnavailable, libRoot.Name)
 	}
-	sum, err := hashFileInRoot(ctx, root, innerRel)
+	sum, err := hashFileInRoot(ctx, root, innerRel, onBytes)
 	if err != nil {
 		return err
 	}
 	sf.ContentHash = sum
+	if onFileDone != nil {
+		onFileDone(sf.RelativePath)
+	}
 	return nil
 }
 
@@ -163,17 +183,17 @@ func openRegularInRoot(root *os.Root, relativePath string) (*os.File, string, er
 	return f, local, nil
 }
 
-func hashFileInRoot(ctx context.Context, root *os.Root, relativePath string) (string, error) {
+func hashFileInRoot(ctx context.Context, root *os.Root, relativePath string, onBytes func(int64)) (string, error) {
 	f, _, err := openRegularInRoot(root, relativePath)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = f.Close() }()
 
-	return streamSHA256(ctx, f, relativePath)
+	return streamSHA256(ctx, f, relativePath, onBytes)
 }
 
-func streamSHA256(ctx context.Context, r io.Reader, label string) (string, error) {
+func streamSHA256(ctx context.Context, r io.Reader, label string, onBytes func(int64)) (string, error) {
 	sum := sha256.New()
 	buf := make([]byte, hashChunkSize)
 
@@ -184,6 +204,9 @@ func streamSHA256(ctx context.Context, r io.Reader, label string) (string, error
 		n, readErr := r.Read(buf)
 		if n > 0 {
 			_, _ = sum.Write(buf[:n])
+			if onBytes != nil {
+				onBytes(int64(n))
+			}
 		}
 		if readErr == io.EOF {
 			break

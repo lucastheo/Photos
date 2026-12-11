@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"runtime"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -68,18 +69,25 @@ type PreviewExtractor interface {
 // SyncLibraryUseCase orchestrates incremental 4-step library synchronization,
 // missing-record purging, sync status retrieval, and stale run recovery.
 type SyncLibraryUseCase struct {
-	photos         SyncPhotoStore
-	scanner        MediaScanner
-	previews       PreviewExtractor
-	extractor      MetadataExtractor
-	runs           SyncRunStore
-	maintainer     DatabaseMaintainer
-	roots          []domain.LibraryRoot
-	prepareWorkers int
-	onMediaError   func(relativePath string, err error)
-	now            func() time.Time
-	newID          func() string
-	running        atomic.Bool
+	photos           SyncPhotoStore
+	scanner          MediaScanner
+	previews         PreviewExtractor
+	extractor        MetadataExtractor
+	runs             SyncRunStore
+	maintainer       DatabaseMaintainer
+	roots            []domain.LibraryRoot
+	prepareWorkers   int
+	onMediaError     func(relativePath string, err error)
+	onProgress       func(domain.SyncReport)
+	progressInterval time.Duration
+	now              func() time.Time
+	progressNow      func() time.Time
+	newID            func() string
+	running          atomic.Bool
+	cancelRequested  atomic.Bool
+	mu               sync.Mutex
+	activeCancel     context.CancelFunc
+	activeTracker    *syncProgressTracker
 }
 
 // NewSyncLibraryUseCase constructs a concrete SyncLibraryUseCase configured with
@@ -134,6 +142,15 @@ func (u *SyncLibraryUseCase) WithClock(nowFunc func() time.Time) *SyncLibraryUse
 	return u
 }
 
+// WithProgressClock overrides the concurrency-safe clock function used for
+// live progress elapsed and throughput calculations.
+func (u *SyncLibraryUseCase) WithProgressClock(nowFunc func() time.Time) *SyncLibraryUseCase {
+	if nowFunc != nil {
+		u.progressNow = nowFunc
+	}
+	return u
+}
+
 // WithIDGenerator overrides the ID generator used for new photos, files, and
 // sync runs.
 func (u *SyncLibraryUseCase) WithIDGenerator(idFunc func() string) *SyncLibraryUseCase {
@@ -157,6 +174,14 @@ func (u *SyncLibraryUseCase) WithPrepareWorkers(workers int) *SyncLibraryUseCase
 // When unset, media decode errors abort the sync run.
 func (u *SyncLibraryUseCase) WithMediaErrorHandler(handler func(relativePath string, err error)) *SyncLibraryUseCase {
 	u.onMediaError = handler
+	return u
+}
+
+// WithProgressHandler configures an optional throttled callback invoked during
+// an active sync run whenever progress activity crosses interval.
+func (u *SyncLibraryUseCase) WithProgressHandler(interval time.Duration, handler func(domain.SyncReport)) *SyncLibraryUseCase {
+	u.progressInterval = interval
+	u.onProgress = handler
 	return u
 }
 
@@ -189,42 +214,134 @@ func (u *SyncLibraryUseCase) Sync(ctx context.Context) (domain.SyncReport, error
 		}
 	}
 
-	if err := u.runSyncPipeline(ctx, &report); err != nil {
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	tracker := newSyncProgressTracker(report, u.progressNow, u.onProgress, u.progressInterval)
+	u.registerActiveRun(cancel, tracker)
+	defer u.clearActiveRun()
+
+	if err := u.runSyncPipeline(runCtx, &report, tracker); err != nil {
+		if u.cancelRequested.Load() && errors.Is(err, context.Canceled) {
+			return report, u.cancelSyncRun(ctx, &report)
+		}
 		return report, u.failSyncRun(ctx, &report, err)
 	}
 	return u.finishSyncRun(ctx, report)
 }
 
-func (u *SyncLibraryUseCase) runSyncPipeline(ctx context.Context, report *domain.SyncReport) error {
-	scanned, existing, err := u.preflight(ctx)
+func (u *SyncLibraryUseCase) registerActiveRun(cancel context.CancelFunc, tracker *syncProgressTracker) {
+	u.mu.Lock()
+	u.cancelRequested.Store(false)
+	u.activeCancel = cancel
+	u.activeTracker = tracker
+	u.mu.Unlock()
+}
+
+func (u *SyncLibraryUseCase) clearActiveRun() {
+	u.mu.Lock()
+	u.activeCancel = nil
+	u.activeTracker = nil
+	u.cancelRequested.Store(false)
+	u.mu.Unlock()
+}
+
+// Cancel requests cancellation of the currently running library synchronization.
+// It returns domain.ErrSyncNotRunning if no sync is active.
+func (u *SyncLibraryUseCase) Cancel() error {
+	u.mu.Lock()
+	cancel := u.activeCancel
+	tracker := u.activeTracker
+	if cancel == nil {
+		u.mu.Unlock()
+		return domain.ErrSyncNotRunning
+	}
+	u.cancelRequested.Store(true)
+	tracker.markCanceling()
+	u.mu.Unlock()
+	cancel()
+	return nil
+}
+
+func (u *SyncLibraryUseCase) runSyncPipeline(
+	ctx context.Context,
+	report *domain.SyncReport,
+	tracker *syncProgressTracker,
+) error {
+	tracker.setPhase(domain.SyncPhaseScanning, 0, 0)
+	scanned, existing, err := u.preflight(ctx, tracker)
 	if err != nil {
 		return err
 	}
 	report.ScannedCount = len(scanned)
+	tracker.setPhase(domain.SyncPhaseDiffing, len(scanned), 0)
 
 	diffNow := u.now().UTC()
 	diff, err := u.computeFastDiff(ctx, scanned, existing, diffNow, report)
 	if err != nil {
 		return err
 	}
+	tracker.updateReport(*report)
 
-	var hashed []domain.ScannedFile
-	if len(diff.toHash) > 0 {
-		hashed, err = u.scanner.HashFiles(ctx, diff.toHash)
-		if err != nil {
-			return fmt.Errorf("hash media files: %w", err)
-		}
+	hashed, err := u.hashPendingFiles(ctx, diff.toHash, tracker)
+	if err != nil {
+		return err
 	}
 
 	reconcileNow := u.now().UTC()
-	if err := u.reconcileHashed(ctx, hashed, diff, reconcileNow, report); err != nil {
+	if err := u.reconcileHashed(ctx, hashed, diff, reconcileNow, report, tracker); err != nil {
 		return err
 	}
-	return u.markRemainingMissing(ctx, diff.unseen, diff.consumedIDs, reconcileNow, report)
+	tracker.setPhase(domain.SyncPhaseFinalizing, 0, -1)
+	err = u.markRemainingMissing(ctx, diff.unseen, diff.consumedIDs, reconcileNow, report)
+	tracker.updateReport(*report)
+	return err
 }
 
-func (u *SyncLibraryUseCase) preflight(ctx context.Context) ([]domain.ScannedFile, []domain.PhotoFile, error) {
-	rawScanned, err := u.scanner.Walk(ctx)
+func (u *SyncLibraryUseCase) hashPendingFiles(
+	ctx context.Context,
+	toHash []domain.ScannedFile,
+	tracker *syncProgressTracker,
+) ([]domain.ScannedFile, error) {
+	if len(toHash) == 0 {
+		return nil, nil
+	}
+	var totalBytes int64
+	for _, sf := range toHash {
+		totalBytes += sf.FileSize
+	}
+	tracker.setPhase(domain.SyncPhaseHashing, len(toHash), totalBytes)
+
+	var hashed []domain.ScannedFile
+	var err error
+	if ps, ok := u.scanner.(progressMediaScanner); ok {
+		hashed, err = ps.HashFilesWithProgress(
+			ctx,
+			toHash,
+			func(n int64) { tracker.recordBytes(n) },
+			func(rel string) { tracker.recordFileProcessed(rel) },
+		)
+	} else {
+		hashed, err = u.scanner.HashFiles(ctx, toHash)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("hash media files: %w", err)
+	}
+	return hashed, nil
+}
+
+func (u *SyncLibraryUseCase) preflight(
+	ctx context.Context,
+	tracker *syncProgressTracker,
+) ([]domain.ScannedFile, []domain.PhotoFile, error) {
+	var rawScanned []domain.ScannedFile
+	var err error
+	if ps, ok := u.scanner.(progressMediaScanner); ok {
+		rawScanned, err = ps.WalkWithProgress(ctx, func(rel string) {
+			tracker.recordDiscovered(rel)
+		})
+	} else {
+		rawScanned, err = u.scanner.Walk(ctx)
+	}
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", domain.ErrLibraryUnavailable, err)
 	}
@@ -280,6 +397,20 @@ func checkPerRootAvailability(
 	return nil
 }
 
+func (u *SyncLibraryUseCase) cancelSyncRun(ctx context.Context, report *domain.SyncReport) error {
+	finishedAt := u.now().UTC()
+	report.FinishedAt = &finishedAt
+	report.Status = domain.SyncStatusCanceled
+	report.ErrorMessage = ""
+	if u.runs == nil {
+		return domain.ErrSyncCanceled
+	}
+	if err := u.runs.UpdateSyncRun(context.WithoutCancel(ctx), *report); err != nil {
+		return errors.Join(domain.ErrSyncCanceled, fmt.Errorf("update canceled sync run: %w", err))
+	}
+	return domain.ErrSyncCanceled
+}
+
 func (u *SyncLibraryUseCase) failSyncRun(ctx context.Context, report *domain.SyncReport, cause error) error {
 	finishedAt := u.now().UTC()
 	report.FinishedAt = &finishedAt
@@ -330,9 +461,15 @@ func (u *SyncLibraryUseCase) PurgeMissing(ctx context.Context) (int64, error) {
 	return purged, nil
 }
 
-// Status returns the latest recorded synchronization report, or
-// domain.ErrSyncNotFound when no SyncRunStore or sync history exists.
+// Status returns live progress for an active synchronization run, or the latest
+// persisted synchronization report, or domain.ErrSyncNotFound if none exists.
 func (u *SyncLibraryUseCase) Status(ctx context.Context) (domain.SyncReport, error) {
+	u.mu.Lock()
+	tracker := u.activeTracker
+	u.mu.Unlock()
+	if tracker != nil {
+		return tracker.snapshot(), nil
+	}
 	if u.runs == nil {
 		return domain.SyncReport{}, domain.ErrSyncNotFound
 	}

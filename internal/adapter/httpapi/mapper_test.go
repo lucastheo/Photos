@@ -211,11 +211,13 @@ func TestMapperDomainToDTOConversions(t *testing.T) {
 		t.Fatalf("unexpected tag DTOs: %+v", tags)
 	}
 
+	eta := 5.5
+	pct := 40.0
 	rep := toSyncReportResponse(domain.SyncReport{
 		ID:             "sync-1",
 		StartedAt:      now,
 		FinishedAt:     &now,
-		Status:         domain.SyncStatusCompleted,
+		Status:         domain.SyncStatusRunning,
 		ScannedCount:   10,
 		AddedCount:     8,
 		UpdatedCount:   1,
@@ -224,8 +226,25 @@ func TestMapperDomainToDTOConversions(t *testing.T) {
 		DuplicateCount: 1,
 		UnchangedCount: 0,
 		MissingCount:   0,
+		Progress: &domain.SyncProgress{
+			Phase:           domain.SyncPhaseHashing,
+			FilesDiscovered: 10,
+			FilesProcessed:  4,
+			FilesTotal:      10,
+			BytesRead:       400,
+			BytesTotal:      1000,
+			FilesPerSec:     2.0,
+			BytesPerSec:     200.0,
+			ElapsedSec:      2.0,
+			ETASec:          &eta,
+			Percent:         &pct,
+			CurrentFile:     "2026/IMG_0042.CR3",
+			Canceling:       true,
+		},
 	})
-	if rep.ID != "sync-1" || rep.StartedAt == nil || rep.FinishedAt == nil || rep.AddedCount != 8 {
+	if rep.ID != "sync-1" || rep.StartedAt == nil || rep.FinishedAt == nil || rep.AddedCount != 8 ||
+		rep.Progress == nil || rep.Progress.Phase != "hashing" || rep.Progress.BytesRead != 400 ||
+		rep.Progress.Percent == nil || *rep.Progress.Percent != 40.0 || !rep.Progress.Canceling {
 		t.Fatalf("unexpected SyncReportResponse: %+v", rep)
 	}
 

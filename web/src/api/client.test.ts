@@ -84,6 +84,7 @@ describe('ApiClient', () => {
       .mockResolvedValueOnce(mockJsonResponse({ deleted_count: 2 }))
       .mockResolvedValueOnce(mockJsonResponse({ status: 'completed' }))
       .mockResolvedValueOnce(mockJsonResponse({ status: 'running' }))
+      .mockResolvedValueOnce(mockJsonResponse({ status: 'canceled' }))
       .mockResolvedValueOnce(mockJsonResponse({ status: 'idle' }));
 
     const client = new ApiClient('', fetchMock);
@@ -93,6 +94,7 @@ describe('ApiClient', () => {
     expect(await client.purgeMissing()).toEqual({ deleted_count: 2 });
     await client.triggerSync(false);
     await client.triggerSync(true);
+    await client.cancelSync();
     await client.getSyncStatus();
 
     expect(fetchMock).toHaveBeenNthCalledWith(
@@ -103,6 +105,11 @@ describe('ApiClient', () => {
     expect(fetchMock).toHaveBeenNthCalledWith(
       6,
       '/api/v1/library/sync?async=true',
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      7,
+      '/api/v1/library/sync/cancel',
       expect.objectContaining({ method: 'POST' }),
     );
   });

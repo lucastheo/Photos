@@ -8,7 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/lucastheo/photos/internal/adapter/media"
@@ -215,5 +218,52 @@ func TestHasherWithRoots(t *testing.T) {
 	}, 2)
 	if _, err := missingSecond.HashFiles(t.Context(), []domain.ScannedFile{{RelativePath: "camera/a.jpg"}}); !errors.Is(err, domain.ErrLibraryUnavailable) {
 		t.Fatalf("expected ErrLibraryUnavailable, got %v", err)
+	}
+}
+
+func TestHasherHashFilesWithProgressConcurrencyAndCancel(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	largeA := []byte(strings.Repeat("a", 130*1024))
+	largeB := []byte(strings.Repeat("b", 90*1024))
+	smallC := []byte("small-c")
+	writeTestFile(t, root, "a.cr3", largeA)
+	writeTestFile(t, root, "b.jpg", largeB)
+	writeTestFile(t, root, "c.mp4", smallC)
+
+	files := []domain.ScannedFile{
+		{RelativePath: "a.cr3"},
+		{RelativePath: "b.jpg"},
+		{RelativePath: "c.mp4"},
+	}
+	h := media.NewHasher(root, 3)
+
+	var totalBytes atomic.Int64
+	var mu sync.Mutex
+	var completed []string
+
+	got, err := h.HashFilesWithProgress(t.Context(), files, func(n int64) {
+		totalBytes.Add(n)
+	}, func(rel string) {
+		mu.Lock()
+		completed = append(completed, rel)
+		mu.Unlock()
+	})
+	if err != nil {
+		t.Fatalf("HashFilesWithProgress failed: %v", err)
+	}
+	wantBytes := int64(len(largeA) + len(largeB) + len(smallC))
+	if totalBytes.Load() != wantBytes {
+		t.Fatalf("totalBytes = %d, want %d", totalBytes.Load(), wantBytes)
+	}
+	slices.Sort(completed)
+	if !slices.Equal(completed, []string{"a.cr3", "b.jpg", "c.mp4"}) || len(got) != 3 {
+		t.Fatalf("completed = %v, len(got) = %d", completed, len(got))
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := h.HashFilesWithProgress(ctx, files, nil, nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
 	}
 }

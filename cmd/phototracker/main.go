@@ -19,6 +19,7 @@ import (
 	"github.com/lucastheo/photos/internal/adapter/media"
 	"github.com/lucastheo/photos/internal/adapter/sqlite"
 	"github.com/lucastheo/photos/internal/config"
+	"github.com/lucastheo/photos/internal/domain"
 	"github.com/lucastheo/photos/internal/usecase"
 	"github.com/lucastheo/photos/web"
 )
@@ -131,17 +132,7 @@ func wireDependencies(
 	exifExt := media.NewEXIFExtractorWithRoots(roots)
 	previewExt := media.NewPreviewExtractorWithRoots(roots, cfg.CachePath, cfg.PreviewWorkers)
 
-	syncUC := usecase.NewSyncLibraryUseCase(photoRepo, scanner, previewExt).
-		WithLibraryRoots(roots).
-		WithMetadataExtractor(exifExt).
-		WithSyncRunStore(syncRepo).
-		WithDatabaseMaintainer(db).
-		WithPrepareWorkers(cfg.PreviewWorkers).
-		WithMediaErrorHandler(func(rel string, mediaErr error) {
-			if logger != nil {
-				logger.WarnContext(ctx, "skipping media decode error during sync", "relative_path", rel, "error", mediaErr)
-			}
-		})
+	syncUC := buildSyncUseCase(ctx, cfg, roots, photoRepo, scanner, exifExt, previewExt, syncRepo, db, logger)
 	if _, err := syncUC.RecoverStaleRuns(ctx); err != nil {
 		return nil, fmt.Errorf("recover stale sync runs: %w", err)
 	}
@@ -166,6 +157,47 @@ func wireDependencies(
 		Logger:        logger,
 	})
 	return &application{cfg: cfg, logger: logger, db: db, syncHandler: syncH, router: router, cancelSync: cancelSync}, nil
+}
+
+func buildSyncUseCase(
+	ctx context.Context,
+	cfg config.Config,
+	roots []domain.LibraryRoot,
+	photoRepo *sqlite.PhotoRepository,
+	scanner *media.Scanner,
+	exifExt *media.EXIFExtractor,
+	previewExt *media.PreviewExtractor,
+	syncRepo *sqlite.SyncRepository,
+	db *sqlite.DB,
+	logger *slog.Logger,
+) *usecase.SyncLibraryUseCase {
+	return usecase.NewSyncLibraryUseCase(photoRepo, scanner, previewExt).
+		WithLibraryRoots(roots).
+		WithMetadataExtractor(exifExt).
+		WithSyncRunStore(syncRepo).
+		WithDatabaseMaintainer(db).
+		WithPrepareWorkers(cfg.PreviewWorkers).
+		WithMediaErrorHandler(func(rel string, mediaErr error) {
+			if logger != nil {
+				logger.WarnContext(ctx, "skipping media decode error during sync", "relative_path", rel, "error", mediaErr)
+			}
+		}).
+		WithProgressHandler(10*time.Second, func(rep domain.SyncReport) {
+			if logger == nil || rep.Progress == nil {
+				return
+			}
+			p := rep.Progress
+			logger.InfoContext(ctx, "library sync progress",
+				"phase", p.Phase,
+				"files_discovered", p.FilesDiscovered,
+				"files_processed", p.FilesProcessed,
+				"files_total", p.FilesTotal,
+				"bytes_read", p.BytesRead,
+				"bytes_total", p.BytesTotal,
+				"files_per_sec", p.FilesPerSec,
+				"bytes_per_sec", p.BytesPerSec,
+			)
+		})
 }
 
 func initAuthUseCase(ctx context.Context, cfg config.Config, syncRepo *sqlite.SyncRepository, logger *slog.Logger) (*usecase.AuthUseCase, error) {

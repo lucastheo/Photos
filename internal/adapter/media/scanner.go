@@ -49,6 +49,13 @@ func (s *Scanner) FileMatchesMetadata(scanned domain.ScannedFile, existing domai
 // Walk traverses all configured library directories and returns supported non-empty
 // regular media files sorted deterministically by NFC-normalized RelativePath ascending.
 func (s *Scanner) Walk(ctx context.Context) ([]domain.ScannedFile, error) {
+	return s.WalkWithProgress(ctx, nil)
+}
+
+// WalkWithProgress traverses all configured library directories, invoking onFile
+// as each supported non-empty regular media file is discovered, and returns files
+// sorted deterministically by NFC-normalized RelativePath ascending.
+func (s *Scanner) WalkWithProgress(ctx context.Context, onFile func(relativePath string)) ([]domain.ScannedFile, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -58,7 +65,7 @@ func (s *Scanner) Walk(ctx context.Context) ([]domain.ScannedFile, error) {
 
 	files := make([]domain.ScannedFile, 0, 64)
 	for _, libRoot := range s.roots {
-		if err := s.walkSingleRoot(ctx, libRoot, &files); err != nil {
+		if err := s.walkSingleRoot(ctx, libRoot, &files, onFile); err != nil {
 			return nil, err
 		}
 	}
@@ -69,7 +76,12 @@ func (s *Scanner) Walk(ctx context.Context) ([]domain.ScannedFile, error) {
 	return files, nil
 }
 
-func (s *Scanner) walkSingleRoot(ctx context.Context, libRoot domain.LibraryRoot, out *[]domain.ScannedFile) error {
+func (s *Scanner) walkSingleRoot(
+	ctx context.Context,
+	libRoot domain.LibraryRoot,
+	out *[]domain.ScannedFile,
+	onFile func(relativePath string),
+) error {
 	root, err := openLibraryRoot(libRoot.Path)
 	if err != nil {
 		return err
@@ -81,7 +93,7 @@ func (s *Scanner) walkSingleRoot(ctx context.Context, libRoot domain.LibraryRoot
 	}
 
 	return fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, entryErr error) error {
-		return s.collectWalkEntry(ctx, libRoot.Name, rel, d, entryErr, out)
+		return s.collectWalkEntry(ctx, libRoot.Name, rel, d, entryErr, out, onFile)
 	})
 }
 
@@ -93,6 +105,17 @@ func (s *Scanner) HashFile(ctx context.Context, relativePath string) (string, er
 // HashFiles delegates bounded parallel SHA-256 hashing to the underlying Hasher.
 func (s *Scanner) HashFiles(ctx context.Context, files []domain.ScannedFile) ([]domain.ScannedFile, error) {
 	return s.hasher.HashFiles(ctx, files)
+}
+
+// HashFilesWithProgress delegates bounded parallel SHA-256 hashing to the underlying
+// Hasher while reporting chunk bytes read and completed file paths.
+func (s *Scanner) HashFilesWithProgress(
+	ctx context.Context,
+	files []domain.ScannedFile,
+	onBytes func(int64),
+	onFileDone func(string),
+) ([]domain.ScannedFile, error) {
+	return s.hasher.HashFilesWithProgress(ctx, files, onBytes, onFileDone)
 }
 
 func ensureReadableDirRoot(root *os.Root) error {
@@ -112,6 +135,7 @@ func (s *Scanner) collectWalkEntry(
 	d fs.DirEntry,
 	entryErr error,
 	out *[]domain.ScannedFile,
+	onFile func(relativePath string),
 ) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -130,6 +154,9 @@ func (s *Scanner) collectWalkEntry(
 		return err
 	}
 	*out = append(*out, scanned)
+	if onFile != nil {
+		onFile(scanned.RelativePath)
+	}
 	return nil
 }
 

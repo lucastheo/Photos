@@ -69,6 +69,7 @@ func TestSyncStatusIsValid(t *testing.T) {
 		{name: "running", input: domain.SyncStatusRunning, want: true},
 		{name: "completed", input: domain.SyncStatusCompleted, want: true},
 		{name: "failed", input: domain.SyncStatusFailed, want: true},
+		{name: "canceled", input: domain.SyncStatusCanceled, want: true},
 		{name: "empty", input: "", want: false},
 		{name: "unknown", input: "pending", want: false},
 	}
@@ -78,6 +79,33 @@ func TestSyncStatusIsValid(t *testing.T) {
 			t.Parallel()
 			if got := tc.input.IsValid(); got != tc.want {
 				t.Fatalf("SyncStatus(%q).IsValid() = %v, want %v", tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestSyncPhaseIsValid(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name  string
+		input domain.SyncPhase
+		want  bool
+	}{
+		{name: "scanning", input: domain.SyncPhaseScanning, want: true},
+		{name: "diffing", input: domain.SyncPhaseDiffing, want: true},
+		{name: "hashing", input: domain.SyncPhaseHashing, want: true},
+		{name: "processing", input: domain.SyncPhaseProcessing, want: true},
+		{name: "finalizing", input: domain.SyncPhaseFinalizing, want: true},
+		{name: "empty", input: "", want: false},
+		{name: "unknown", input: "uploading", want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.input.IsValid(); got != tc.want {
+				t.Fatalf("SyncPhase(%q).IsValid() = %v, want %v", tc.input, got, tc.want)
 			}
 		})
 	}
@@ -95,6 +123,8 @@ func TestSentinelErrorsDistinct(t *testing.T) {
 		domain.ErrInvalidViewSource,
 		domain.ErrSyncInProgress,
 		domain.ErrSyncNotFound,
+		domain.ErrSyncNotRunning,
+		domain.ErrSyncCanceled,
 		domain.ErrSettingNotFound,
 		domain.ErrUnsupportedFormat,
 		domain.ErrLibraryUnavailable,
@@ -146,6 +176,8 @@ func TestViewAndSyncStructsInstantiation(t *testing.T) {
 		FileCount:   2,
 		Files:       []domain.PhotoFile{{ID: "f1"}, {ID: "f2"}},
 	}
+	eta := 12.5
+	pct := 50.0
 	report := domain.SyncReport{
 		ID:             "s1",
 		StartedAt:      now,
@@ -159,6 +191,21 @@ func TestViewAndSyncStructsInstantiation(t *testing.T) {
 		DuplicateCount: 1,
 		UnchangedCount: 1,
 		MissingCount:   0,
+		Progress: &domain.SyncProgress{
+			Phase:           domain.SyncPhaseHashing,
+			FilesDiscovered: 10,
+			FilesProcessed:  5,
+			FilesTotal:      10,
+			BytesRead:       1024,
+			BytesTotal:      2048,
+			FilesPerSec:     4.0,
+			BytesPerSec:     512.0,
+			ElapsedSec:      2.0,
+			ETASec:          &eta,
+			Percent:         &pct,
+			CurrentFile:     "2026/IMG_1.CR3",
+			Canceling:       false,
+		},
 	}
 	libStats := domain.LibraryStats{
 		TotalPhotos:     9,
@@ -190,6 +237,7 @@ func TestViewAndSyncStructsInstantiation(t *testing.T) {
 
 	if view.Source != domain.ViewSourceDwell || vStats.TotalViews != 10 || tagCount.Count != 7 ||
 		scanned.Format != domain.FormatCR3 || dup.FileCount != 2 || report.Status != domain.SyncStatusCompleted ||
+		report.Progress == nil || report.Progress.Phase != domain.SyncPhaseHashing ||
 		libStats.TotalPhotos != 9 || page.Total != 1 || move.FileID != "f1" || meta.EXIF.Orientation != 6 {
 		t.Fatal("unexpected zero field in domain structs")
 	}

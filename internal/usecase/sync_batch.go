@@ -45,16 +45,18 @@ func (u *SyncLibraryUseCase) reconcileRemainingChunks(
 	remaining []domain.ScannedFile,
 	now time.Time,
 	report *domain.SyncReport,
+	tracker *syncProgressTracker,
 ) error {
 	for i := 0; i < len(remaining); i += syncBatchSize {
 		chunk := remaining[i:min(i+syncBatchSize, len(remaining))]
-		prepared, err := u.prepareChunkMedia(ctx, chunk)
+		prepared, err := u.prepareChunkMedia(ctx, chunk, tracker)
 		if err != nil {
 			return err
 		}
 		if err := u.persistPreparedChunk(ctx, prepared, now, report); err != nil {
 			return err
 		}
+		tracker.updateReport(*report)
 		if err := u.reportChunkProgress(ctx, report); err != nil {
 			return err
 		}
@@ -75,6 +77,7 @@ func (u *SyncLibraryUseCase) reportChunkProgress(ctx context.Context, report *do
 func (u *SyncLibraryUseCase) prepareChunkMedia(
 	ctx context.Context,
 	chunk []domain.ScannedFile,
+	tracker *syncProgressTracker,
 ) ([]preparedScannedFile, error) {
 	prepared := make([]preparedScannedFile, len(chunk))
 	gate := newCacheDedupGate()
@@ -88,6 +91,7 @@ func (u *SyncLibraryUseCase) prepareChunkMedia(
 				return err
 			}
 			prepared[i] = item
+			tracker.recordFileProcessed(sf.RelativePath)
 			return nil
 		})
 	}

@@ -27,6 +27,12 @@ var (
 	// ErrSyncNotFound indicates that the requested sync run does not exist.
 	ErrSyncNotFound = errors.New("sync run not found")
 
+	// ErrSyncNotRunning indicates that no library sync is currently running.
+	ErrSyncNotRunning = errors.New("no library sync is currently running")
+
+	// ErrSyncCanceled indicates that an active library sync was canceled by the user.
+	ErrSyncCanceled = errors.New("library sync canceled by user")
+
 	// ErrSettingNotFound indicates that the requested application setting does not exist.
 	ErrSettingNotFound = errors.New("setting not found")
 

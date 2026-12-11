@@ -44,6 +44,10 @@ func MapDomainError(err error) (int, string, string) {
 		return http.StatusUnauthorized, "UNAUTHORIZED", "Authentication required"
 	case errors.Is(err, domain.ErrSyncInProgress):
 		return http.StatusConflict, "SYNC_IN_PROGRESS", "A library sync is already running"
+	case errors.Is(err, domain.ErrSyncNotRunning):
+		return http.StatusConflict, "SYNC_NOT_RUNNING", "No library sync is currently running"
+	case errors.Is(err, domain.ErrSyncCanceled):
+		return http.StatusConflict, "SYNC_CANCELED", "Library sync was canceled"
 	case errors.Is(err, domain.ErrRateLimited):
 		return http.StatusTooManyRequests, "RATE_LIMITED", "Too many login attempts; please try again later"
 	case errors.Is(err, domain.ErrLibraryUnavailable):
