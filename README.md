@@ -107,18 +107,19 @@ make run
 
 #### Portable Windows + Linux Bundle (Compiled Binaries Only)
 
-Use the native deployment script for your target OS to create a self-contained runtime folder:
+Use the native deployment script for your target OS to create a self-contained runtime folder (choose a dedicated app folder outside your read-only photo library so `data/` and `app/` stay separate from your original photos):
 
 ```powershell
 # Windows (PowerShell — builds and deploys phototracker.exe + start.bat)
-.\scripts\deploy-windows.ps1 -DeployDir X:\Photos -Build
+.\scripts\deploy-windows.ps1 -DeployDir X:\PhotoTracker -Build
 ```
 
 ```bash
 # Linux (Bash — builds and deploys phototracker + start.sh)
-./scripts/deploy-linux.sh ~/Photos --build
+./scripts/deploy-linux.sh ~/photo-tracker --build
 ```
 
+Each script creates `app/`, `data/`, `tools/<os>/`, a launcher (`start.bat` / `start.sh`), and a default `.env` (if one does not already exist) pointing `LIBRARY_PATH=./library`. Before syncing, either place photos in `./library` or point `LIBRARY_PATH` in `.env` (or OS-specific `.env.windows` / `.env.linux` override files) to your photo directory. Drop optional portable media binaries (`exiftool`, `ffmpeg`, `heif-convert`) into `tools/windows/` or `tools/linux/` (which take precedence over `tools/`), and set `NO_BROWSER=1` to skip auto-opening the browser.
 
 ---
 

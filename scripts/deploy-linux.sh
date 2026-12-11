@@ -60,8 +60,10 @@ mkdir -p \
   "$DEPLOY_DIR/data" \
   "$DEPLOY_DIR/tools/linux"
 
-cp "$LINUX_BIN" "$DEPLOY_DIR/app/phototracker"
-chmod +x "$DEPLOY_DIR/app/phototracker"
+tmp_bin="$DEPLOY_DIR/app/phototracker.tmp.$$"
+cp "$LINUX_BIN" "$tmp_bin"
+chmod +x "$tmp_bin"
+mv -f "$tmp_bin" "$DEPLOY_DIR/app/phototracker"
 
 cat <<'EOF' > "$DEPLOY_DIR/start.sh"
 #!/usr/bin/env bash
@@ -72,12 +74,18 @@ cd "$SCRIPT_DIR"
 
 # Load optional Linux-specific overrides without clobbering process env vars.
 if [ -f "$SCRIPT_DIR/.env.linux" ]; then
+  declare -A _env_overrides=()
   while IFS= read -r raw_line || [ -n "$raw_line" ]; do
     line="${raw_line%$'\r'}"
+    line="${line#"${line%%[![:space:]]*}"}"
     case "$line" in
       ''|\#*) continue ;;
     esac
-    if [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]]; then
+    if [[ "$line" == export[[:space:]]* ]]; then
+      line="${line#export}"
+      line="${line#"${line%%[![:space:]]*}"}"
+    fi
+    if [[ "$line" =~ ^([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]]; then
       key="${BASH_REMATCH[1]}"
       val="${BASH_REMATCH[2]}"
       val="${val#"${val%%[![:space:]]*}"}"
@@ -86,25 +94,35 @@ if [ -f "$SCRIPT_DIR/.env.linux" ]; then
         val="${BASH_REMATCH[1]}"
       elif [[ "$val" =~ ^\'(.*)\'$ ]]; then
         val="${BASH_REMATCH[1]}"
+      elif [[ "$val" == *" #"* ]]; then
+        val="${val%% #*}"
+        val="${val%"${val##*[![:space:]]}"}"
       fi
-      if [ -z "${!key+x}" ]; then
-        export "$key=$val"
-      fi
+      _env_overrides["$key"]="$val"
     fi
   done < "$SCRIPT_DIR/.env.linux"
+  if [ "${#_env_overrides[@]}" -gt 0 ]; then
+    for key in "${!_env_overrides[@]}"; do
+      if [ -z "${!key+x}" ]; then
+        export "$key=${_env_overrides[$key]}"
+      fi
+    done
+  fi
+  unset _env_overrides
 fi
 
 # Expose optional local media tools (exiftool, ffmpeg, heif-convert).
-if [ -d "$SCRIPT_DIR/tools/linux" ]; then
-  export PATH="$SCRIPT_DIR/tools/linux:$PATH"
-fi
+# Prepend generic tools/ first, then tools/linux/ so OS-specific binaries win.
 if [ -d "$SCRIPT_DIR/tools" ]; then
   export PATH="$SCRIPT_DIR/tools:$PATH"
+fi
+if [ -d "$SCRIPT_DIR/tools/linux" ]; then
+  export PATH="$SCRIPT_DIR/tools/linux:$PATH"
 fi
 
 APP_PORT="${PORT:-}"
 if [ -z "$APP_PORT" ] && [ -f "$SCRIPT_DIR/.env" ]; then
-  APP_PORT="$(sed -n 's/^[[:space:]]*PORT[[:space:]]*=[[:space:]]*\([^#[:space:]]*\).*$/\1/p' "$SCRIPT_DIR/.env" | tail -n 1 | tr -d '\r"'"'"'')"
+  APP_PORT="$(sed -n 's/^[[:space:]]*\(export[[:space:]]\{1,\}\)\{0,1\}PORT[[:space:]]*=[[:space:]]*\([^#[:space:]]*\).*$/\2/p' "$SCRIPT_DIR/.env" | tail -n 1 | tr -d '\r"'"'"'')"
 fi
 APP_PORT="${APP_PORT:-8080}"
 
