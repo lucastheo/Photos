@@ -6,9 +6,17 @@ import type {
   DuplicateGroupDTO,
   LibraryStatsResponse,
   PhotoResponse,
+  SyncProgressDTO,
   SyncReportResponse,
 } from '../types/api';
-import { formatDateTime, formatFileSize } from '../utils/format';
+import {
+  formatDateTime,
+  formatElapsed,
+  formatETA,
+  formatFileSize,
+  formatSpeed,
+  formatSyncPhase,
+} from '../utils/format';
 
 @customElement('photo-library-view')
 export class PhotoLibraryView extends LitElement {
@@ -115,6 +123,40 @@ export class PhotoLibraryView extends LitElement {
         inline-size: 100%;
         block-size: 0.65rem;
         margin: 0.75rem 0;
+      }
+
+      .sync-telemetry {
+        display: grid;
+        gap: 0.35rem;
+        margin-block-end: 0.75rem;
+        padding: 0.65rem 0.75rem;
+        border-radius: 0.55rem;
+        background: var(--bg-canvas, #f8fafc);
+        border: 1px solid var(--border-color, #cbd5e1);
+        font-variant-numeric: tabular-nums;
+      }
+
+      .sync-telemetry-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem 1rem;
+        font-size: 0.875rem;
+      }
+
+      .sync-telemetry-metrics {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.35rem 0.85rem;
+        font-size: 0.85rem;
+      }
+
+      .sync-current-file {
+        font-size: 0.8rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
       }
 
       .table-wrapper {
@@ -236,6 +278,9 @@ export class PhotoLibraryView extends LitElement {
   private syncing = false;
 
   @state()
+  private canceling = false;
+
+  @state()
   private purging = false;
 
   @state()
@@ -244,9 +289,41 @@ export class PhotoLibraryView extends LitElement {
   @state()
   private errorMessage = '';
 
+  private pollTimer: ReturnType<typeof setTimeout> | undefined;
+  private pollResolve: (() => void) | undefined;
+
   override connectedCallback(): void {
     super.connectedCallback();
     void this.loadLibraryData();
+  }
+
+  override disconnectedCallback(): void {
+    this.clearPollTimer();
+    super.disconnectedCallback();
+  }
+
+  private clearPollTimer(): void {
+    if (this.pollTimer !== undefined) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = undefined;
+    }
+    if (this.pollResolve) {
+      const resolve = this.pollResolve;
+      this.pollResolve = undefined;
+      resolve();
+    }
+  }
+
+  private waitPollDelay(): Promise<void> {
+    this.clearPollTimer();
+    return new Promise((resolve) => {
+      this.pollResolve = resolve;
+      this.pollTimer = setTimeout(() => {
+        this.pollTimer = undefined;
+        this.pollResolve = undefined;
+        resolve();
+      }, this.pollIntervalMs);
+    });
   }
 
   async loadLibraryData(): Promise<void> {
@@ -262,31 +339,95 @@ export class PhotoLibraryView extends LitElement {
       this.syncReport = syncReport;
       this.duplicates = duplicates;
       this.missingPhotos = missing;
+      if (syncReport.status === 'running' && !this.syncing) {
+        void this.resumeSyncPolling();
+      }
     } catch (err) {
       this.errorMessage = err instanceof ApiError ? err.message : 'Failed to load library data.';
     }
   }
 
-  async triggerReimport(asyncMode = false): Promise<void> {
+  private async resumeSyncPolling(): Promise<void> {
     if (this.syncing) return;
     this.syncing = true;
-    this.errorMessage = '';
-    this.statusMessage = '';
     try {
-      let report = await this.api.triggerSync(asyncMode);
-      this.syncReport = report;
-      while (this.isConnected && report.status === 'running') {
-        await new Promise((resolve) => setTimeout(resolve, this.pollIntervalMs));
-        report = await this.api.getSyncStatus();
-        this.syncReport = report;
-      }
-      this.statusMessage = `Sync ${report.status}: ${report.scanned_count} scanned, ${report.added_count} added.`;
-      await this.loadLibraryData();
-      this.dispatchEvent(new CustomEvent('library-synced', { bubbles: true, composed: true }));
+      await this.pollUntilDone();
     } catch (err) {
       this.errorMessage = err instanceof ApiError ? err.message : 'Library sync failed.';
     } finally {
       this.syncing = false;
+      this.canceling = false;
+    }
+  }
+
+  private async pollUntilDone(): Promise<void> {
+    while (this.isConnected && this.syncReport?.status === 'running') {
+      await this.waitPollDelay();
+      if (!this.isConnected) return;
+      this.syncReport = await this.api.getSyncStatus();
+    }
+    if (!this.isConnected || !this.syncReport) return;
+    await this.finishSyncCycle(this.syncReport);
+  }
+
+  private async finishSyncCycle(report: SyncReportResponse): Promise<void> {
+    this.canceling = false;
+    if (report.status === 'canceled') {
+      this.statusMessage = `Sync canceled: ${report.scanned_count} scanned, ${report.added_count} added.`;
+    } else if (report.status !== 'failed') {
+      this.statusMessage = `Sync ${report.status}: ${report.scanned_count} scanned, ${report.added_count} added.`;
+    }
+    await this.loadLibraryData();
+    this.dispatchEvent(new CustomEvent('library-synced', { bubbles: true, composed: true }));
+  }
+
+  async triggerReimport(asyncMode = true): Promise<void> {
+    if (this.syncing) return;
+    this.syncing = true;
+    this.canceling = false;
+    this.errorMessage = '';
+    this.statusMessage = '';
+    try {
+      const report = await this.api.triggerSync(asyncMode);
+      this.syncReport = report;
+      if (report.status === 'running') {
+        await this.pollUntilDone();
+      } else {
+        await this.finishSyncCycle(report);
+      }
+    } catch (err) {
+      this.errorMessage = err instanceof ApiError ? err.message : 'Library sync failed.';
+    } finally {
+      this.syncing = false;
+      this.canceling = false;
+    }
+  }
+
+  async handleCancelSync(): Promise<void> {
+    if (this.canceling) return;
+    this.canceling = true;
+    this.errorMessage = '';
+    try {
+      const report = await this.api.cancelSync();
+      this.syncReport = report;
+      if (report.status !== 'running' && !this.syncing) {
+        await this.finishSyncCycle(report);
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'SYNC_NOT_RUNNING') {
+        try {
+          const latest = await this.api.getSyncStatus();
+          this.syncReport = latest;
+          if (latest.status !== 'running' && !this.syncing) {
+            await this.finishSyncCycle(latest);
+          }
+        } catch {
+          this.canceling = false;
+        }
+        return;
+      }
+      this.errorMessage = err instanceof ApiError ? err.message : 'Failed to cancel sync.';
+      this.canceling = false;
     }
   }
 
@@ -341,9 +482,46 @@ export class PhotoLibraryView extends LitElement {
     `;
   }
 
+  private renderSyncTelemetry(p: SyncProgressDTO) {
+    const eta = formatETA(p.eta_sec);
+    const pctText = p.percent != null ? `${Math.round(p.percent)}%` : '';
+    const filesText =
+      p.phase === 'scanning'
+        ? `${p.files_discovered.toLocaleString()} files found`
+        : p.files_total > 0
+          ? `${p.files_processed.toLocaleString()} / ${p.files_total.toLocaleString()} files`
+          : `${p.files_discovered.toLocaleString()} files scanned`;
+    return html`
+      <div class="sync-telemetry" aria-live="polite">
+        <div class="sync-telemetry-row">
+          <span>
+            <strong>${p.canceling ? 'Canceling sync…' : formatSyncPhase(p.phase)}</strong>
+            ${pctText ? ` · ${pctText}` : ''}
+          </span>
+          <span class="muted">
+            Elapsed ${formatElapsed(p.elapsed_sec)}${eta ? ` · ${eta} left` : ''}
+          </span>
+        </div>
+        <div class="sync-telemetry-metrics muted">
+          <span>${filesText}</span>
+          ${p.bytes_total > 0
+            ? html`<span>${formatFileSize(p.bytes_read)} / ${formatFileSize(p.bytes_total)}</span>`
+            : null}
+          ${p.bytes_per_sec > 0 ? html`<span>${formatSpeed(p.bytes_per_sec)}</span>` : null}
+          ${p.files_per_sec > 0 ? html`<span>${p.files_per_sec.toFixed(1)} files/s</span>` : null}
+        </div>
+        ${p.current_file
+          ? html`<div class="sync-current-file muted" title=${p.current_file}>${p.current_file}</div>`
+          : null}
+      </div>
+    `;
+  }
+
   private renderSyncCard() {
     const r = this.syncReport;
     const isRunning = this.syncing || r?.status === 'running';
+    const isCanceling = this.canceling || Boolean(r?.progress?.canceling);
+    const p = isRunning ? r?.progress : undefined;
     return html`
       <section class="card" aria-labelledby="sync-heading">
         <div class="sync-header">
@@ -352,14 +530,24 @@ export class PhotoLibraryView extends LitElement {
             <span class="muted">Status: ${r?.status ?? 'idle'} ${r?.finished_at ? `· Finished ${formatDateTime(r.finished_at)}` : ''}</span>
           </div>
           <div class="sync-header">
-            <button type="button" class="btn btn-primary" ?disabled=${isRunning} @click=${() => this.triggerReimport(false)}>
+            <button type="button" class="btn btn-primary" ?disabled=${isRunning} @click=${() => this.triggerReimport(true)}>
               ${isRunning ? 'Syncing…' : 'Re-import / Sync Library'}
             </button>
+            ${isRunning
+              ? html`
+                  <button type="button" class="btn btn-danger" ?disabled=${isCanceling} @click=${this.handleCancelSync}>
+                    ${isCanceling ? 'Canceling…' : 'Cancel Sync'}
+                  </button>
+                `
+              : null}
           </div>
         </div>
-        ${isRunning
-          ? html`<progress class="sync-bar" aria-label="Library sync progress"></progress>`
-          : html`<progress class="sync-bar" value=${r?.status === 'completed' ? 100 : 0} max="100" aria-label="Library sync progress"></progress>`}
+        ${isRunning && p?.percent != null
+          ? html`<progress class="sync-bar" value=${Math.round(p.percent)} max="100" aria-label="Library sync progress"></progress>`
+          : isRunning
+            ? html`<progress class="sync-bar" aria-label="Library sync progress"></progress>`
+            : html`<progress class="sync-bar" value=${r?.status === 'completed' ? 100 : 0} max="100" aria-label="Library sync progress"></progress>`}
+        ${p ? this.renderSyncTelemetry(p) : null}
         ${r
           ? html`
               <div class="stats-cards">

@@ -243,6 +243,53 @@ export function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+export function formatSpeed(bytesPerSec: number): string {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return '0 B/s';
+  if (bytesPerSec < 1024) return `${Math.round(bytesPerSec)} B/s`;
+  return `${formatFileSize(bytesPerSec)}/s`;
+}
+
+export function formatElapsed(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return '00:00';
+  const total = Math.floor(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+}
+
+export function formatETA(seconds?: number | null): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '';
+  if (seconds < 1) return '< 1s';
+  const total = Math.round(seconds);
+  const hrs = Math.floor(total / 3600);
+  const mins = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+  if (hrs > 0) return `~${hrs}h ${mins}m`;
+  if (mins > 0) return `~${mins}m ${secs}s`;
+  return `~${secs}s`;
+}
+
+export function formatSyncPhase(phase?: string): string {
+  switch (phase) {
+    case 'scanning':
+      return 'Step 1/4: Scanning folders';
+    case 'diffing':
+      return 'Step 1/4: Checking changes';
+    case 'hashing':
+      return 'Step 2/4: Hashing files';
+    case 'processing':
+      return 'Step 3/4: Extracting EXIF & thumbnails';
+    case 'finalizing':
+      return 'Step 4/4: Finalizing sync';
+    default:
+      return 'Syncing library';
+  }
+}
+
 export function formatStackBadge(
   photo: Pick<PhotoResponse, 'formats' | 'media_type' | 'duration_sec'>,
 ): string {

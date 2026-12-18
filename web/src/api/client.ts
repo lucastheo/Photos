@@ -149,6 +149,10 @@ export class ApiClient {
     return this.request<SyncReportResponse>(`${API_PREFIX}/library/sync${suffix}`, { method: 'POST' });
   }
 
+  cancelSync(): Promise<SyncReportResponse> {
+    return this.request<SyncReportResponse>(`${API_PREFIX}/library/sync/cancel`, { method: 'POST' });
+  }
+
   getSyncStatus(): Promise<SyncReportResponse> {
     return this.request<SyncReportResponse>(`${API_PREFIX}/library/sync/status`);
   }

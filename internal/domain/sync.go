@@ -14,11 +14,74 @@ const (
 
 	// SyncStatusFailed indicates that the sync run aborted or failed.
 	SyncStatusFailed SyncStatus = "failed"
+
+	// SyncStatusCanceled indicates that an active sync run was canceled by the user.
+	SyncStatusCanceled SyncStatus = "canceled"
 )
 
 // IsValid reports whether s is a supported SyncStatus value.
 func (s SyncStatus) IsValid() bool {
-	return s == SyncStatusRunning || s == SyncStatusCompleted || s == SyncStatusFailed
+	return s == SyncStatusRunning || s == SyncStatusCompleted || s == SyncStatusFailed || s == SyncStatusCanceled
+}
+
+// SyncPhase represents the current stage of an active library synchronization run.
+type SyncPhase string
+
+const (
+	// SyncPhaseScanning indicates that the library directories are being walked.
+	SyncPhaseScanning SyncPhase = "scanning"
+
+	// SyncPhaseDiffing indicates that scanned files are being compared with indexed metadata.
+	SyncPhaseDiffing SyncPhase = "diffing"
+
+	// SyncPhaseHashing indicates that new or changed files are being SHA-256 hashed.
+	SyncPhaseHashing SyncPhase = "hashing"
+
+	// SyncPhaseProcessing indicates that metadata extraction, preview caching, and DB reconciliation are running.
+	SyncPhaseProcessing SyncPhase = "processing"
+
+	// SyncPhaseFinalizing indicates that unseen files are being marked missing and WAL is checkpointed.
+	SyncPhaseFinalizing SyncPhase = "finalizing"
+)
+
+// IsValid reports whether p is a supported SyncPhase value.
+func (p SyncPhase) IsValid() bool {
+	switch p {
+	case SyncPhaseScanning, SyncPhaseDiffing, SyncPhaseHashing, SyncPhaseProcessing, SyncPhaseFinalizing:
+		return true
+	default:
+		return false
+	}
+}
+
+// SyncProgress reports live in-memory progress and throughput metrics for a running sync.
+type SyncProgress struct {
+	// Phase is the active synchronization pipeline stage.
+	Phase SyncPhase
+	// FilesDiscovered is the live count of media files found during directory walking.
+	FilesDiscovered int
+	// FilesProcessed is the count of files completed in the active hashing or processing phase.
+	FilesProcessed int
+	// FilesTotal is the total number of files queued for the active phase.
+	FilesTotal int
+	// BytesRead is the total number of bytes hashed so far.
+	BytesRead int64
+	// BytesTotal is the total byte size of all files queued for hashing.
+	BytesTotal int64
+	// FilesPerSec is the smoothed file processing throughput in files per second.
+	FilesPerSec float64
+	// BytesPerSec is the smoothed read throughput in bytes per second during hashing.
+	BytesPerSec float64
+	// ElapsedSec is the elapsed wall time in seconds since the sync run started.
+	ElapsedSec float64
+	// ETASec is the estimated seconds remaining in the current phase, or nil when indeterminate.
+	ETASec *float64
+	// Percent is the completion percentage (0..100) for the current phase, or nil when indeterminate.
+	Percent *float64
+	// CurrentFile is the relative path of a file most recently touched by the active phase.
+	CurrentFile string
+	// Canceling reports whether cancellation has been requested for this active run.
+	Canceling bool
 }
 
 // FileMove describes a target relative path update for an existing PhotoFile.
@@ -95,6 +158,8 @@ type SyncReport struct {
 	MissingCount int
 	// ErrorMessage describes why the sync failed when Status is SyncStatusFailed.
 	ErrorMessage string
+	// Progress carries live in-memory progress telemetry while Status is SyncStatusRunning.
+	Progress *SyncProgress
 }
 
 // FolderStat holds the active photo count for a single library folder.

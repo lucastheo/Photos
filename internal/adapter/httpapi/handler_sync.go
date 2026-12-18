@@ -17,6 +17,7 @@ import (
 type LibrarySyncer interface {
 	Sync(ctx context.Context) (domain.SyncReport, error)
 	Status(ctx context.Context) (domain.SyncReport, error)
+	Cancel() error
 	PurgeMissing(ctx context.Context) (int64, error)
 }
 
@@ -43,6 +44,7 @@ type SyncHandler struct {
 	mu           sync.Mutex
 	active       bool
 	stopping     bool
+	prevSyncID   string
 	wg           sync.WaitGroup
 }
 
@@ -96,7 +98,7 @@ func (h *SyncHandler) TriggerSync(w http.ResponseWriter, r *http.Request) {
 		h.triggerAsyncSync(w, r)
 		return
 	}
-	if err := h.tryBeginSync(false); err != nil {
+	if err := h.tryBeginSync(false, ""); err != nil {
 		WriteProblem(w, r, h.logger, err)
 		return
 	}
@@ -110,7 +112,11 @@ func (h *SyncHandler) TriggerSync(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SyncHandler) triggerAsyncSync(w http.ResponseWriter, r *http.Request) {
-	if err := h.tryBeginSync(true); err != nil {
+	prevID := ""
+	if latest, err := h.syncer.Status(r.Context()); err == nil {
+		prevID = latest.ID
+	}
+	if err := h.tryBeginSync(true, prevID); err != nil {
 		WriteProblem(w, r, h.logger, err)
 		return
 	}
@@ -118,13 +124,20 @@ func (h *SyncHandler) triggerAsyncSync(w http.ResponseWriter, r *http.Request) {
 		defer h.wg.Done()
 		defer h.endSync()
 		if _, err := h.syncer.Sync(h.baseCtx); err != nil && h.logger != nil {
+			if errors.Is(err, domain.ErrSyncCanceled) {
+				h.logger.InfoContext(h.baseCtx, "async library sync canceled")
+				return
+			}
 			h.logger.WarnContext(h.baseCtx, "async library sync finished with error", "error", err)
 		}
 	}()
-	writeJSON(w, http.StatusAccepted, SyncReportResponse{Status: string(domain.SyncStatusRunning)})
+	writeJSON(w, http.StatusAccepted, SyncReportResponse{
+		Status:   string(domain.SyncStatusRunning),
+		Progress: &SyncProgressDTO{Phase: string(domain.SyncPhaseScanning)},
+	})
 }
 
-func (h *SyncHandler) tryBeginSync(isAsync bool) error {
+func (h *SyncHandler) tryBeginSync(isAsync bool, prevSyncID string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if isAsync && (h.stopping || h.baseCtx.Err() != nil) {
@@ -134,6 +147,7 @@ func (h *SyncHandler) tryBeginSync(isAsync bool) error {
 		return domain.ErrSyncInProgress
 	}
 	h.active = true
+	h.prevSyncID = prevSyncID
 	if isAsync {
 		h.wg.Add(1)
 	}
@@ -143,7 +157,26 @@ func (h *SyncHandler) tryBeginSync(isAsync bool) error {
 func (h *SyncHandler) endSync() {
 	h.mu.Lock()
 	h.active = false
+	h.prevSyncID = ""
 	h.mu.Unlock()
+}
+
+// CancelSync handles POST /api/v1/library/sync/cancel.
+func (h *SyncHandler) CancelSync(w http.ResponseWriter, r *http.Request) {
+	if h.syncer == nil {
+		WriteProblem(w, r, h.logger, errors.New("sync service unavailable"))
+		return
+	}
+	if err := h.syncer.Cancel(); err != nil {
+		WriteProblem(w, r, h.logger, err)
+		return
+	}
+	report, err := h.syncer.Status(r.Context())
+	if err != nil {
+		writeJSON(w, http.StatusAccepted, SyncReportResponse{Status: string(domain.SyncStatusCanceled)})
+		return
+	}
+	writeJSON(w, http.StatusAccepted, toSyncReportResponse(report))
 }
 
 // SyncStatus handles GET /api/v1/library/sync/status.
@@ -152,7 +185,20 @@ func (h *SyncHandler) SyncStatus(w http.ResponseWriter, r *http.Request) {
 		WriteProblem(w, r, h.logger, errors.New("sync service unavailable"))
 		return
 	}
+	h.mu.Lock()
+	active := h.active
+	prevID := h.prevSyncID
+	h.mu.Unlock()
+
 	report, err := h.syncer.Status(r.Context())
+	if active && (errors.Is(err, domain.ErrSyncNotFound) ||
+		(err == nil && report.Status != domain.SyncStatusRunning && report.ID == prevID)) {
+		writeJSON(w, http.StatusOK, SyncReportResponse{
+			Status:   string(domain.SyncStatusRunning),
+			Progress: &SyncProgressDTO{Phase: string(domain.SyncPhaseScanning)},
+		})
+		return
+	}
 	if err != nil {
 		if errors.Is(err, domain.ErrSyncNotFound) {
 			writeJSON(w, http.StatusOK, SyncReportResponse{Status: "idle"})

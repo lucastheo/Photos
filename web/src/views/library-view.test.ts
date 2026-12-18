@@ -219,11 +219,155 @@ describe('PhotoLibraryView', () => {
     await el.updateComplete;
 
     expect(el.shadowRoot?.querySelectorAll('table')).toHaveLength(1);
-    expect(el.shadowRoot?.querySelectorAll('tbody tr')).toHaveLength(3);
+    // happy-dom@16.8.1 strips bare <tr> tags inside nested Lit <template> fragments; real browser rows are verified by E2E.
+    expect(el.shadowRoot?.querySelectorAll('tbody .status-pill')).toHaveLength(3);
     expect(el.shadowRoot?.textContent).toContain('Configured Library Paths (3)');
     expect(el.shadowRoot?.textContent).toContain('Default (root)');
     expect(el.shadowRoot?.textContent).toContain('/mnt/cam');
     expect(el.shadowRoot?.textContent).toContain('Available');
     expect(el.shadowRoot?.textContent).toContain('Unavailable');
+  });
+
+  it('renders live scanning/hashing telemetry, auto-resumes running sync, and supports canceling', async () => {
+    const api = new ApiClient();
+    vi.spyOn(api, 'getLibraryStats').mockResolvedValue(baseStats);
+    vi.spyOn(api, 'listDuplicates').mockResolvedValue([]);
+    vi.spyOn(api, 'listMissing').mockResolvedValue([]);
+
+    let resolveCancelGate!: () => void;
+    const cancelGate = new Promise<void>((r) => {
+      resolveCancelGate = r;
+    });
+
+    const getSyncSpy = vi
+      .spyOn(api, 'getSyncStatus')
+      .mockResolvedValueOnce({
+        ...idleReport,
+        status: 'running',
+        progress: {
+          phase: 'scanning',
+          files_discovered: 120,
+          files_processed: 0,
+          files_total: 0,
+          bytes_read: 0,
+          bytes_total: 0,
+          files_per_sec: 60.0,
+          bytes_per_sec: 0,
+          elapsed_sec: 2,
+          current_file: '2026/Trip/IMG_001.jpg',
+        },
+      })
+      .mockResolvedValueOnce({
+        ...idleReport,
+        status: 'running',
+        progress: {
+          phase: 'hashing',
+          files_discovered: 200,
+          files_processed: 50,
+          files_total: 100,
+          bytes_read: 5 * 1024 * 1024,
+          bytes_total: 10 * 1024 * 1024,
+          files_per_sec: 12.5,
+          bytes_per_sec: 2 * 1024 * 1024,
+          elapsed_sec: 5,
+          eta_sec: 3,
+          percent: 50,
+          current_file: '2026/Trip/RAW_002.CR3',
+        },
+      })
+      .mockImplementationOnce(async () => {
+        await cancelGate;
+        return { ...idleReport, status: 'canceled', added_count: 0 };
+      })
+      .mockResolvedValue({ ...idleReport, status: 'canceled', added_count: 0 });
+
+    const cancelSpy = vi.spyOn(api, 'cancelSync').mockImplementation(async () => {
+      resolveCancelGate();
+      return {
+        ...idleReport,
+        status: 'running',
+        progress: {
+          phase: 'hashing',
+          files_discovered: 200,
+          files_processed: 50,
+          files_total: 100,
+          bytes_read: 5 * 1024 * 1024,
+          bytes_total: 10 * 1024 * 1024,
+          files_per_sec: 12.5,
+          bytes_per_sec: 2 * 1024 * 1024,
+          elapsed_sec: 5,
+          percent: 50,
+          canceling: true,
+        },
+      };
+    });
+
+    const el = document.createElement('photo-library-view') as PhotoLibraryView;
+    el.api = api;
+    el.pollIntervalMs = 5;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 2));
+    await el.updateComplete;
+
+    // Initial running state on mount shows indeterminate progress bar & scanning telemetry
+    expect(el.shadowRoot?.querySelector('progress.sync-bar')?.hasAttribute('value')).toBe(false);
+    expect(el.shadowRoot?.textContent).toContain('Step 1/4: Scanning folders');
+    expect(el.shadowRoot?.textContent).toContain('120 files found');
+
+    // Wait for next poll -> hashing telemetry with determinate progress bar
+    await new Promise((r) => setTimeout(r, 12));
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('progress.sync-bar')?.getAttribute('value')).toBe('50');
+    expect(el.shadowRoot?.textContent).toContain('Step 2/4: Hashing files');
+    expect(el.shadowRoot?.textContent).toContain('50 / 100 files');
+    expect(el.shadowRoot?.textContent).toContain('2.0 MB/s');
+    expect(el.shadowRoot?.textContent).toContain('2026/Trip/RAW_002.CR3');
+
+    const cancelBtn = Array.from(el.shadowRoot?.querySelectorAll('button') ?? []).find(
+      (b) => b.textContent?.trim() === 'Cancel Sync',
+    );
+    expect(cancelBtn).toBeDefined();
+    cancelBtn?.click();
+
+    await new Promise((r) => setTimeout(r, 20));
+    await el.updateComplete;
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(getSyncSpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(el.shadowRoot?.querySelector('[role="status"]')?.textContent).toContain('Sync canceled:');
+
+    // Cleanup on disconnect when polling
+    el.remove();
+  });
+
+  it('handles 409 SYNC_NOT_RUNNING gracefully on cancel and cleans up poll timer on disconnect', async () => {
+    const api = new ApiClient();
+    vi.spyOn(api, 'getLibraryStats').mockResolvedValue(baseStats);
+    vi.spyOn(api, 'listDuplicates').mockResolvedValue([]);
+    vi.spyOn(api, 'listMissing').mockResolvedValue([]);
+    vi.spyOn(api, 'getSyncStatus')
+      .mockResolvedValueOnce(idleReport)
+      .mockResolvedValue({ ...idleReport, status: 'completed' });
+    vi.spyOn(api, 'cancelSync').mockRejectedValue(
+      new ApiError(409, 'SYNC_NOT_RUNNING', 'No library sync is currently running'),
+    );
+
+    const el = document.createElement('photo-library-view') as PhotoLibraryView;
+    el.api = api;
+    el.pollIntervalMs = 500;
+    document.body.appendChild(el);
+    await new Promise((r) => setTimeout(r, 0));
+    await el.updateComplete;
+
+    await el.handleCancelSync();
+    await el.updateComplete;
+    expect(el.shadowRoot?.querySelector('[role="alert"]')).toBeNull();
+    expect(el.shadowRoot?.querySelector('[role="status"]')?.textContent).toContain('Sync completed:');
+
+    // Trigger async sync and disconnect immediately to verify timer cleanup
+    vi.spyOn(api, 'triggerSync').mockResolvedValue({ ...idleReport, status: 'running' });
+    const p = el.triggerReimport(true);
+    await new Promise((r) => setTimeout(r, 0));
+    el.remove();
+    await p;
   });
 });

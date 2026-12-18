@@ -82,6 +82,7 @@ func registerLibraryRoutes(mux *http.ServeMux, cfg RouterConfig) {
 	mux.HandleFunc("GET /api/v1/library/missing", cfg.SyncHandler.Missing)
 	mux.HandleFunc("DELETE /api/v1/library/missing", cfg.SyncHandler.PurgeMissing)
 	mux.HandleFunc("POST /api/v1/library/sync", cfg.SyncHandler.TriggerSync)
+	mux.HandleFunc("POST /api/v1/library/sync/cancel", cfg.SyncHandler.CancelSync)
 	mux.HandleFunc("GET /api/v1/library/sync/status", cfg.SyncHandler.SyncStatus)
 }
 
